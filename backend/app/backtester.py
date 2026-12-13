@@ -105,7 +105,7 @@ def run_backtest(
         notional = entry_price * pos_qty
         pnl_pct = (net_pnl / notional * 100.0) if notional > 0 else 0.0
 
-        cash += notional + net_pnl
+        cash += notional + gross_pnl - exit_fee
         total_fees += exit_fee
 
         side_str = "LONG" if pos_side == 1 else "SHORT"
@@ -120,6 +120,7 @@ def run_backtest(
                 "qty": round(pos_qty, 6),
                 "pnl": round(net_pnl, 2),
                 "pnl_pct": round(pnl_pct, 2),
+                "account_return_pct": 100 * net_pnl / max(1e-9, cash - net_pnl),
                 "fees": round(entry_fee + exit_fee, 2),
                 "exit_reason": reason,
                 "bars_held": int(bar_idx - entry_bar),
@@ -150,7 +151,8 @@ def run_backtest(
         if exec_price <= 0 or cash <= 0:
             return
 
-        cur_atr = float(atr_arr[bar_idx]) if (atr_arr is not None and not np.isnan(atr_arr[bar_idx])) else 0.0
+        known = bar_idx - int(cfg.fill_on == "next_open")
+        cur_atr = float(atr_arr[known]) if atr_arr is not None and known >= 0 and np.isfinite(atr_arr[known]) else 0.0
 
         # Volatility-based Risk-per-Trade sizing if configured
         if risk_pct:
@@ -180,8 +182,8 @@ def run_backtest(
         entry_bar = bar_idx
         entry_fee = fee
         entry_atr = cur_atr
-        peak_price = highs[bar_idx]
-        trough_price = lows[bar_idx]
+        peak_price = raw_price
+        trough_price = raw_price
 
         markers.append(
             {
@@ -209,7 +211,7 @@ def run_backtest(
 
         # 2. Check intrabar Stop-Loss / Trailing Stop / Take-Profit (fixed % or ATR)
         if pos_side == 1:
-            peak_price = max(peak_price, highs[i])
+
             sl_level = entry_price * (1.0 - sl_pct) if sl_pct else None
             if atr_sl_m and entry_atr > 0:
                 atr_sl = entry_price - entry_atr * atr_sl_m
@@ -228,7 +230,7 @@ def run_backtest(
                 _close_position(i, max(opens[i], tp_level), "TP")
 
         elif pos_side == -1:
-            trough_price = min(trough_price, lows[i])
+
             sl_level = entry_price * (1.0 + sl_pct) if sl_pct else None
             if atr_sl_m and entry_atr > 0:
                 atr_sl = entry_price + entry_atr * atr_sl_m
@@ -245,6 +247,12 @@ def run_backtest(
                 _close_position(i, max(opens[i], sl_level), "SL")
             elif tp_level is not None and lows[i] <= tp_level:
                 _close_position(i, min(opens[i], tp_level), "TP")
+
+        # A new extreme can tighten the stop only on the following bar.
+        if pos_side == 1:
+            peak_price = max(peak_price, highs[i])
+        elif pos_side == -1:
+            trough_price = min(trough_price, lows[i])
 
         # 3. Evaluate strategy signals on bar i
         desired: str | None = None
@@ -301,6 +309,10 @@ def run_backtest(
         _close_position(n - 1, closes[-1], "EOD")
         equity_curve[-1]["equity"] = round(cash, 2)
 
+    if equity_curve:
+        max_dd_abs = max(max_dd_abs, peak_equity - cash)
+        max_dd_pct = max(max_dd_pct, 100 * (peak_equity - cash) / peak_equity)
+        equity_curve[-1]["drawdown_pct"] = round(-100 * (peak_equity - cash) / peak_equity, 2)
     final_equity = cash
     net_profit = final_equity - cfg.initial_capital
     net_profit_pct = (net_profit / cfg.initial_capital * 100.0) if cfg.initial_capital > 0 else 0.0
@@ -322,7 +334,7 @@ def run_backtest(
     if len(eq_arr) > 2:
         rets = np.diff(eq_arr) / np.where(eq_arr[:-1] == 0, 1.0, eq_arr[:-1])
         std = float(np.std(rets))
-        sharpe = (float(np.mean(rets)) / std) * math.sqrt(252.0) if std > 1e-12 else 0.0
+        sharpe = (float(np.mean(rets)) / std) * math.sqrt((len(eq_arr)-1) * 365.2425 * 86400 / max(1, int(times[-1]-times[0]))) if std > 1e-12 else 0.0
     else:
         sharpe = 0.0
 

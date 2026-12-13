@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
+cutoff = ContextVar("cutoff", default=None)
+
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
@@ -163,6 +167,8 @@ class ScriptContext:
                 )
         except Exception:
             tf_df = pd.DataFrame(columns=["time", "open", "high", "low", "close", "volume"])
+        if cutoff.get() is not None:
+            tf_df = tf_df[tf_df.time + TIMEFRAME_SECONDS[norm_tf] <= cutoff.get()].reset_index(drop=True)
         self._mtf_cache[norm_tf] = tf_df
         return tf_df
 

@@ -403,6 +403,10 @@ def get_best_runs_by_strategy(db_path: Path = DB_PATH) -> dict[str, dict[str, An
                 params = json.loads(r["params_json"])
             except Exception:
                 continue
+            if "_v2" not in params:
+                continue
+            params.pop("_v2")
+            params.pop("_original", None)
             score = metrics.get("algo_score")
             if score is None:
                 # Fallback computation for older runs

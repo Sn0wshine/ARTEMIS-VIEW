@@ -118,6 +118,8 @@ async def _background_collector_loop() -> None:
         await asyncio.sleep(900)
 
 
+from . import experiments
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
@@ -185,6 +187,8 @@ class ScriptSourcePayload(BaseModel):
 
 
 class IndicatorRunRequest(BaseModel):
+    before: int | None = None
+    latest: dict[str, float] | None = None
     script_id: str
     symbol: str
     provider: str | None = None
@@ -251,6 +255,7 @@ class AiSaveStrategyRequest(BaseModel):
 
 
 class DiscoverRequest(BaseModel):
+    final_pct: int = 20
     symbol: str
     provider: str | None = None
     timeframe: str = "1d"
@@ -574,18 +579,41 @@ def save_script_source_endpoint(kind: str, script_id: str, payload: ScriptSource
     return {"ok": True, "id": script_id}
 
 
+from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
+import time as clock
+
+_workers = ProcessPoolExecutor(max_workers=2)
+
+
+@lru_cache(maxsize=12)
+def _history(symbol, provider, timeframe, limit, before, bucket):
+    return load_candles(symbol, provider, timeframe, limit=limit, before=before)
+
+
 @app.post("/api/indicators/run")
 def run_indicator_endpoint(payload: IndicatorRunRequest):
+    return _workers.submit(_indicator, payload).result(timeout=60)
+
+
+def _indicator(payload):
+    registry.reload_all() if not registry.get_indicator(payload.script_id) else None
     script = registry.get_indicator(payload.script_id)
     if not script:
         raise HTTPException(status_code=404, detail=f"Indicator '{payload.script_id}' not found")
+    if script.path.stat().st_mtime != script.mtime:
+        registry.reload_all()
+        script = registry.get_indicator(payload.script_id)
     prov = payload.provider or infer_provider(payload.symbol)
     eff_limit = 1_000_000 if (payload.limit is None or payload.limit <= 0) else payload.limit
-    candles = load_candles(payload.symbol, prov, normalize_timeframe(payload.timeframe), limit=eff_limit)
-    if not candles:
+    candles = list(_history(payload.symbol, prov, normalize_timeframe(payload.timeframe), eff_limit, payload.before, int(clock.time()/3)))
+    if not candles and not payload.before:
         candles = market_data.get_candles(
             payload.symbol, timeframe=payload.timeframe, provider=prov, limit=min(eff_limit, 5000), refresh=True
         )
+    if payload.latest and not payload.before:
+        bar = dict(payload.latest, time=int(payload.latest["time"]))
+        candles = [c for c in candles if c["time"] < bar["time"]] + [bar]
     df = candles_to_df(candles)
     resolved = resolve_inputs(script.inputs, payload.inputs)
     ctx = ScriptContext(
@@ -611,7 +639,16 @@ def run_indicator_endpoint(payload: IndicatorRunRequest):
 
 
 @app.post("/api/backtest/run")
-def run_backtest_endpoint(payload: BacktestRunRequest):
+def backtest_route(payload: BacktestRunRequest):
+    return _workers.submit(_backtest_worker, payload).result(timeout=300)
+
+
+def _backtest_worker(payload):
+    registry.reload_all()
+    return run_backtest_endpoint(payload)
+
+
+def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=None):
     script = registry.get_strategy(payload.strategy_id)
     if not script:
         raise HTTPException(status_code=404, detail=f"Strategy '{payload.strategy_id}' not found")
@@ -672,15 +709,17 @@ def run_backtest_endpoint(payload: BacktestRunRequest):
     run_id = None
     if payload.save_run:
         try:
+            meta = experiments.snapshot(script, df, ctx, payload, prov, locals().get("htf_df"))
+            meta.update(changes=changes, split=bt.get("split"))
             run_id = save_backtest_run(
                 strategy_id=script.id,
                 symbol=payload.symbol,
                 timeframe=payload.timeframe,
-                params={**resolved, "train_pct": payload.train_pct, "fill_on": payload.fill_on},
+                params={**resolved, "_v2": meta, "_original": original, "train_pct": payload.train_pct, "fill_on": payload.fill_on},
                 metrics=bt["metrics"],
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            raise HTTPException(500, "Archivage impossible : " + str(exc)) from exc
 
     return {
         "run_id": run_id,
@@ -841,7 +880,7 @@ def lab_wizard_start_endpoint(payload: DiscoverRequest):
         symbol=payload.symbol,
         primary_tf=primary_tf,
         cfg=cfg,
-        train_pct=payload.train_pct,
+        train_pct=payload.train_pct, final_pct=payload.final_pct,
         min_trades=payload.min_trades,
         min_oos_sharpe=payload.min_oos_sharpe,
         min_oos_pf=payload.min_oos_pf,
@@ -898,7 +937,7 @@ def lab_wizard_endpoint(payload: DiscoverRequest):
         symbol=payload.symbol,
         primary_tf=primary_tf,
         cfg=cfg,
-        train_pct=payload.train_pct,
+        train_pct=payload.train_pct, final_pct=payload.final_pct,
         min_trades=payload.min_trades,
         min_oos_sharpe=payload.min_oos_sharpe,
         min_oos_pf=payload.min_oos_pf,
@@ -1162,3 +1201,20 @@ async def ws_hot_reload(websocket: WebSocket):
             await websocket.receive_text()
     except WebSocketDisconnect:
         _hot_reload_clients.discard(websocket)
+
+@app.get("/api/migration")
+def migration_status():
+    report = experiments.DATA_DIR / "snapshots" / "migration.json"
+    if experiments.state["status"] == "idle" and report.exists():
+        import json
+        return json.loads(report.read_text(encoding="utf-8"))
+    return experiments.state
+
+
+@app.post("/api/migration/{action}")
+def migration_control(action: str):
+    if action == "start":
+        experiments.start()
+    elif action == "cancel":
+        experiments.stop.set()
+    return experiments.state

@@ -982,7 +982,7 @@ def run_walk_forward(
     ctx = ScriptContext(df=df, symbol=symbol, provider=provider, timeframe=timeframe, inputs=resolved)
     signals = script.module.generate_signals(ctx)
 
-    window_size = max(60, n // max(2, folds))
+    window_size = max(60, int(n / (1 + (folds - 1) * (1 - train_ratio))))
     results: list[dict[str, Any]] = []
     for f in range(folds):
         start = f * (n - window_size) // max(1, folds - 1) if folds > 1 else 0
@@ -1028,17 +1028,17 @@ def run_monte_carlo(
     initial_capital: float = 10000.0,
     simulations: int = 500,
 ) -> dict[str, Any]:
-    """Shuffle trade return order `simulations` times to estimate tail drawdown & return."""
+    """Bootstrap account returns with replacement `simulations` times to estimate tail drawdown & return."""
     if not trades:
         return {"simulations": 0, "median_return_pct": 0.0, "p95_max_dd_pct": 0.0, "prob_profit_pct": 0.0}
 
     rng = np.random.default_rng(42)
-    rets = np.array([float(t["pnl_pct"]) / 100.0 for t in trades], dtype="float64")
+    rets = np.array([float(t.get("account_return_pct", t["pnl_pct"])) / 100.0 for t in trades], dtype="float64")
     final_rets = np.empty(simulations, dtype="float64")
     max_dds = np.empty(simulations, dtype="float64")
 
     for s in range(simulations):
-        perm = rng.permutation(rets)
+        perm = rng.choice(rets, size=len(rets), replace=True)
         eq = initial_capital * np.cumprod(1.0 + perm)
         peak = np.maximum.accumulate(np.insert(eq, 0, initial_capital))[1:]
         dd = np.max((peak - eq) / np.where(peak > 0, peak, 1.0)) * 100.0
@@ -1105,7 +1105,70 @@ def _compute_robustness_score(
     return int(round(min(100.0, s_part + c_part + m_part + d_part)))
 
 
-def run_auto_wizard(
+def run_auto_wizard(df_by_tf, symbol, primary_tf, cfg, train_pct=75, final_pct=20,
+                    cross_asset_dfs=None, **options):
+    from .script_sdk import cutoff, TIMEFRAME_SECONDS
+    from .db import get_db
+    import time
+    import json
+    full = df_by_tf[primary_tf]
+    seconds = TIMEFRAME_SECONDS[primary_tf]
+    full = full[full.time + seconds <= time.time()].reset_index(drop=True)
+    split = len(full) * (100 - final_pct) // 100
+    if split < 40 or len(full) - split < 10 or not 1 <= train_pct < 100:
+        raise ValueError("Historique insuffisant pour les trois périodes")
+    start = int(full.time.iloc[split])
+    end = int(full.time.iloc[-1]) + seconds
+    def before(frame, tf):
+        return frame[frame.time + TIMEFRAME_SECONDS[tf] <= start].reset_index(drop=True)
+    token = cutoff.set(start)
+    try:
+        result = _select_wizard({tf: before(df, tf) for tf, df in df_by_tf.items()},
+            symbol, primary_tf, cfg, train_pct=train_pct,
+            cross_asset_dfs={sym: before(df, primary_tf) for sym, df in (cross_asset_dfs or {}).items()},
+            **options)
+    finally:
+        cutoff.reset(token)
+    if not result["podium"] or (options.get("cancel_event") and options["cancel_event"].is_set()):
+        return result
+    champion = result["podium"][0]
+    generate, inputs, config = champion.pop("_evaluation")
+    for row in result["podium"]:
+        row.pop("_evaluation", None)
+    result["monte_carlo"] = champion["mc"]
+    token = cutoff.set(end)
+    try:
+        signals = generate(ScriptContext(df=full, symbol=symbol, provider="auto", timeframe=primary_tf, inputs=inputs))
+    finally:
+        cutoff.reset(token)
+    test = run_backtest(full.iloc[split:].reset_index(drop=True),
+        {k:v.iloc[split:].reset_index(drop=True) for k,v in signals.items()}, config)
+    with get_db() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS evaluations(symbol TEXT, start INTEGER, end INTEGER, report TEXT)")
+        db.execute("BEGIN IMMEDIATE")
+        seen = db.execute("SELECT 1 FROM evaluations WHERE symbol=? AND start<? AND end>?", (symbol,end,start)).fetchone()
+        status = "Simulation exploratoire — période réutilisée" if seen else "Indépendance invérifiable — historique antérieur incomplet"
+        result["final_test"] = dict(start=_fmt_date(start), end=_fmt_date(end-1), status=status, metrics=test["metrics"])
+        db.execute("INSERT INTO evaluations VALUES(?,?,?,?)",(symbol,start,end,json.dumps(result,default=str)))
+    return result
+
+
+def _candidate_signals(generate, filter_id):
+    def compute(ctx):
+        signals = generate(ctx)
+        filters = {
+            "chop52": lambda: ta.choppiness(ctx.high, ctx.low, ctx.close, 14) < 52,
+            "adx20": lambda: ta.adx(ctx.high, ctx.low, ctx.close, 14) > 20,
+            "er25": lambda: ta.efficiency_ratio(ctx.close, 20) > .25,
+            "rsi50": lambda: ta.rsi(ctx.close, 14) > 50,
+        }
+        if filter_id in filters:
+            signals["long_entry"] &= filters[filter_id]()
+        return signals
+    return compute
+
+
+def _select_wizard(
     df_by_tf: dict[str, pd.DataFrame],
     symbol: str,
     primary_tf: str,
@@ -1323,10 +1386,10 @@ def run_auto_wizard(
         )
         ns: dict[str, Any] = {}
         exec(compile(code, "<wizard>", "exec"), ns)
-        gen_fn = ns["generate_signals"]
+        gen_fn = _candidate_signals(ns["generate_signals"], cand.get("filter2_id"))
         wiz_inputs = resolve_inputs(ns.get("INPUTS", []), {})
 
-        for tf in ("1d", "4h", "1h"):
+        for tf in dict.fromkeys((primary_tf, "1d", "4h", "1h")):
             tf_df = df_by_tf.get(tf)
             if tf_df is None or len(tf_df) < 40:
                 mtf_scores[tf] = None
@@ -1338,6 +1401,7 @@ def run_auto_wizard(
                 slippage_pct=cfg.slippage_pct,
                 fill_on=cfg.fill_on,
                 allow_short=mode in ("short_only", "both"),
+                atr_sl_mult=cand.get("atr_sl_mult"), atr_tp_mult=cand.get("atr_tp_mult"),
                 trailing_stop_pct=cand.get("trailing_stop_pct"),
             )
             bt_tf = run_backtest(tf_df, gen_fn(tf_ctx), tf_cfg)
@@ -1349,7 +1413,7 @@ def run_auto_wizard(
                 "max_dd": bt_tf["metrics"]["max_drawdown_pct"],
                 "trades": bt_tf["metrics"]["total_trades"],
             }
-            if idx == 0 and tf == primary_tf:
+            if tf == primary_tf:
                 top_trades = bt_tf["trades"]
 
         cross_scores: dict[str, Any] = {}
@@ -1358,7 +1422,7 @@ def run_auto_wizard(
                 if len(c_df) < 40:
                     continue
                 c_ctx = ScriptContext(df=c_df, symbol=c_sym, provider="auto", timeframe=primary_tf, inputs=wiz_inputs)
-                c_bt = run_backtest(c_df, gen_fn(c_ctx), cfg)
+                c_bt = run_backtest(c_df, gen_fn(c_ctx), tf_cfg)
                 cross_scores[c_sym] = {
                     "profit_pct": c_bt["metrics"]["net_profit_pct"],
                     "sharpe": c_bt["metrics"]["sharpe_ratio"],
@@ -1366,9 +1430,9 @@ def run_auto_wizard(
                     "trades": c_bt["metrics"]["total_trades"],
                 }
 
-        cand_mc = run_monte_carlo(top_trades, initial_capital=cfg.initial_capital, simulations=500) if (idx == 0 and top_trades) else None
+        cand_mc = run_monte_carlo(top_trades, initial_capital=cfg.initial_capital, simulations=500) if top_trades else None
         score = _compute_robustness_score(cand["in_sample"], cand["out_of_sample"], mtf_scores, cand_mc)
-        podium.append({**cand, "mtf": mtf_scores, "cross_assets": cross_scores, "robustness_score": score})
+        podium.append({**cand, "_evaluation": (gen_fn,wiz_inputs,tf_cfg), "mc": cand_mc, "mtf": mtf_scores, "cross_assets": cross_scores, "robustness_score": score})
 
     mc = run_monte_carlo(top_trades, initial_capital=cfg.initial_capital, simulations=500) if top_trades else None
     podium.sort(key=lambda r: r["robustness_score"], reverse=True)
@@ -1395,7 +1459,8 @@ def start_wizard_job(
     symbol: str,
     primary_tf: str,
     cfg: BacktestConfig,
-    train_pct: int = 70,
+    train_pct: int = 75,
+    final_pct: int = 20,
     min_trades: int = 50,
     min_oos_sharpe: float = 0.2,
     min_oos_pf: float = 1.1,
@@ -1439,7 +1504,7 @@ def start_wizard_job(
                 symbol=symbol,
                 primary_tf=primary_tf,
                 cfg=cfg,
-                train_pct=train_pct,
+                train_pct=train_pct, final_pct=final_pct,
                 min_trades=min_trades,
                 min_oos_sharpe=min_oos_sharpe,
                 min_oos_pf=min_oos_pf,
