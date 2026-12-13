@@ -1,3 +1,4 @@
+import { Desk } from './components/Desk';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { api, wsUrl } from './api';
@@ -81,6 +82,11 @@ export default function App() {
   const layoutDirtyRef = useRef(false);
   layoutDirtyRef.current = layoutDirty;
 
+  const [confirmed,setConfirmed]=useState(false)
+  const [replay,seek]=useState<number|null>(null)
+  const [connected,setConnected]=useState('…')
+  const requests=useRef(new Map<string,number>())
+  const loadId=useRef(0)
   const [candles, setCandles] = useState<Candle[]>([]);
   const [loadingCandles, setLoadingCandles] = useState(false);
 
@@ -291,14 +297,15 @@ export default function App() {
   // Load candles + drawings whenever symbol/timeframe changes
   const loadCandles = useCallback(
     async (forceRefresh = true) => {
+      const id=++loadId.current;
       setLoadingCandles(true);
       try {
         const res = await api.getCandles(symbol, timeframe, provider, 6000, forceRefresh);
-        setCandles(res.candles);
+        if(id===loadId.current)setCandles(res.candles);
       } catch (err) {
         console.error('Failed loading candles:', err);
       } finally {
-        setLoadingCandles(false);
+        if(id===loadId.current)setLoadingCandles(false);
       }
     },
     [symbol, timeframe, provider]
@@ -306,6 +313,9 @@ export default function App() {
 
   // Escape key returns to Select cursor
   useEffect(() => {
+    setCandles([])
+    seek(null)
+    requests.current.clear()
     noMoreHistoryRef.current = false;
     loadCandles(true);
     setBacktestResult(null);
@@ -316,11 +326,13 @@ export default function App() {
   }, [symbol, timeframe, provider, loadCandles]);
 
   const handleLoadMoreHistory = useCallback(async () => {
-    if (loadingMoreRef.current || noMoreHistoryRef.current || candles.length === 0) return;
+    const load=loadId.current
+    if (replay || loadingMoreRef.current || noMoreHistoryRef.current || candles.length === 0) return;
     loadingMoreRef.current = true;
     try {
       const oldest = candles[0].time;
       const res = await api.getCandles(symbol, timeframe, provider, 5000, false, oldest);
+      if(load!==loadId.current)return
       if (res.candles.length === 0) {
         noMoreHistoryRef.current = true;
       } else {
@@ -335,7 +347,7 @@ export default function App() {
     } finally {
       loadingMoreRef.current = false;
     }
-  }, [candles, symbol, timeframe, provider]);
+  }, [candles, symbol, timeframe, provider,replay]);
 
   const openHistoryModal = async () => {
     setCsvMsg(null);
@@ -358,7 +370,10 @@ export default function App() {
           setBackfillJob(st);
           if (st.status === 'done' || st.status === 'error') {
             clearInterval(poll);
-            noMoreHistoryRef.current = false;
+            setCandles([])
+    seek(null)
+    requests.current.clear()
+    noMoreHistoryRef.current = false;
             const s = await api.getHistoryStats(symbol, provider, timeframe);
             setHistStats({ count: s.count, oldest: s.oldest, newest: s.newest });
             loadCandles(false);
@@ -376,13 +391,20 @@ export default function App() {
   const candlesLenRef = useRef(candles.length);
   candlesLenRef.current = candles.length;
 
+  const lastBar=candles.at(-1)
+  const before=replay ? (candles[replay-1]?.time ?? 0)+1 : confirmed ? lastBar?.time : undefined
+  const live=useRef(lastBar)
+  live.current=lastBar
   const recomputeIndicator = useCallback(
     async (ind: ActiveIndicator) => {
+      const token=performance.now()
+      requests.current.set(ind.instanceId,token)
       setActiveIndicators((prev) =>
         prev.map((x) => (x.instanceId === ind.instanceId ? { ...x, loading: true, error: undefined } : x))
       );
       try {
         const res = await api.runIndicator({
+          before, latest: before ? undefined : live.current,
           script_id: ind.scriptId,
           symbol,
           provider,
@@ -392,18 +414,18 @@ export default function App() {
         });
         setActiveIndicators((prev) =>
           prev.map((x) =>
-            x.instanceId === ind.instanceId ? { ...x, loading: false, result: res.result } : x
+            x.instanceId === ind.instanceId && requests.current.get(ind.instanceId)===token ? { ...x, loading: false, result: res.result } : x
           )
         );
       } catch (err: any) {
         setActiveIndicators((prev) =>
           prev.map((x) =>
-            x.instanceId === ind.instanceId ? { ...x, loading: false, error: err?.message || 'Erreur' } : x
+            x.instanceId === ind.instanceId && requests.current.get(ind.instanceId)===token ? { ...x, loading: false, error: err?.message || 'Erreur' } : x
           )
         );
       }
     },
-    [symbol, provider, timeframe]
+    [symbol, provider, timeframe,before]
   );
 
   // Debounce indicator recalculation when candles.length changes (history load / new bar)
@@ -415,21 +437,30 @@ export default function App() {
       }
     }, 250);
     return () => window.clearTimeout(t);
-  }, [candles.length, symbol, timeframe, provider, recomputeIndicator]);
+  }, [candles.length, symbol, timeframe, provider, recomputeIndicator, before ? null : lastBar]);
 
   // Live Binance WebSocket ticks (throttled to avoid cloning 6000-bar array on every tick)
   useEffect(() => {
-    if (provider !== 'binance') return;
+    if (provider !== 'binance') {
+      setConnected('Relevé périodique')
+      const timer=setInterval(()=>loadCandles(true),60000)
+      return ()=>clearInterval(timer)
+    }
     const url = wsUrl(
       `/ws/live?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}&provider=binance`
     );
-    const ws = new WebSocket(url);
+    let closed=false
+    let retry=0
+    let ws:WebSocket
+    let flushTimer: number | null = null;
+    function connect(){
+    ws = new WebSocket(url);
+    ws.onopen=()=>setConnected('Flux connecté')
+    ws.onclose=()=>{if(!closed){setConnected('Reconnexion…');retry=window.setTimeout(connect,4000)}}
     let lastFlush = 0;
     let pendingBar: Candle | null = null;
-    let flushTimer: number | null = null;
-
     const flushBar = () => {
-      if (!pendingBar) return;
+      if (closed || !pendingBar) return;
       const bar = pendingBar;
       pendingBar = null;
       lastFlush = performance.now();
@@ -465,8 +496,13 @@ export default function App() {
         // ignore
       }
     };
+    }
+    connect()
     return () => {
-      if (flushTimer !== null) window.clearTimeout(flushTimer);
+      closed=true
+      window.clearTimeout(retry)
+      if(flushTimer!==null)window.clearTimeout(flushTimer)
+
       ws.close();
     };
   }, [symbol, timeframe, provider]);
@@ -584,6 +620,9 @@ export default function App() {
         />
 
         <main className="center-col">
+          <Desk bars={candles} symbol={symbol} tf={timeframe} confirmed={confirmed} setConfirmed={setConfirmed}
+            replay={replay} seek={n=>{seek(n);setBacktestOpen(false)}} save={saveLayoutNow} connected={connected}
+            toggleAll={visible=>setActiveIndicators(prev=>prev.map(x=>({...x,visible})))} lab={()=>setBacktestOpen(true)}/>
           <div style={{ display: backtestOpen ? 'flex' : 'none', flex: 1, minHeight: 0, flexDirection: 'column' }}>
             <LabWorkspace
               theme={theme}
@@ -612,7 +651,7 @@ export default function App() {
                 showVolume={showVolume}
                 symbol={symbol}
                 timeframe={timeframe}
-                candles={candles}
+                candles={replay?candles.slice(0,replay):candles}
                 activeIndicators={activeIndicators}
                 onToggleIndicator={(id) =>
                   setActiveIndicators((prev) =>
@@ -628,7 +667,7 @@ export default function App() {
                   setEditorOpen(true);
                   setBacktestOpen(false);
                 }}
-                backtestMarkers={backtestResult ? backtestResult.markers : []}
+                backtestMarkers={!replay && backtestResult ? backtestResult.markers : []}
                 backtestStrategyName={backtestResult?.name || null}
                 backtestMarkersVisible={backtestMarkersVisible}
                 onToggleBacktestMarkers={() => setBacktestMarkersVisible((v) => !v)}
@@ -934,7 +973,10 @@ export default function App() {
                 try {
                   const res = await api.importCsv({ symbol, provider, timeframe, csv_text: text });
                   setCsvMsg(`${res.imported} bougies importées dans ${res.symbol} (${res.timeframe})`);
-                  noMoreHistoryRef.current = false;
+                  setCandles([])
+    seek(null)
+    requests.current.clear()
+    noMoreHistoryRef.current = false;
                   loadCandles(false);
                 } catch (err: any) {
                   setCsvMsg(`Erreur CSV : ${err?.message || err}`);

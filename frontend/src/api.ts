@@ -22,6 +22,15 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+const pending = new Map<string,Promise<any>>()
+function shared<T>(key:string, load:()=>Promise<T>):Promise<T>{
+  const current=pending.get(key)
+  if(current)return current
+  const job=load().finally(()=>pending.delete(key))
+  pending.set(key,job)
+  return job
+}
+
 export const api = {
   getCandles(symbol: string, timeframe: string, provider?: string, limit = 1000, refresh = true, before?: number) {
     const params = new URLSearchParams({
@@ -172,6 +181,7 @@ export const api = {
   },
 
   runIndicator(payload: {
+    before?: number; latest?: Candle;
     script_id: string;
     symbol: string;
     provider?: string;
@@ -179,7 +189,7 @@ export const api = {
     limit?: number;
     inputs?: Record<string, any>;
   }) {
-    return jsonFetch<{
+    return shared(JSON.stringify(payload),()=>jsonFetch<{
       script_id: string;
       name: string;
       inputs: Record<string, any>;
@@ -187,7 +197,7 @@ export const api = {
     }>('/api/indicators/run', {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
+    }));
   },
 
   runBacktest(payload: {
@@ -400,6 +410,7 @@ export const api = {
   },
 
   startWizard(payload: {
+    final_pct?: number;
     symbol: string;
     provider?: string;
     timeframe: string;

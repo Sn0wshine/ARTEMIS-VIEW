@@ -86,6 +86,8 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const [lockedRisk, setLockedRisk] = useState<string>('auto');
   const [wizardHtfTf, setWizardHtfTf] = useState<string>('auto');
   const [lockedHtfFilter, setLockedHtfFilter] = useState<string>('auto');
+  const [reserve,setReserve] = useState(20);
+  const [training,setTraining] = useState(60);
   const [wizardRes, setWizardRes] = useState<any | null>(null);
   const [wizardMsg, setWizardMsg] = useState<string | null>(null);
 
@@ -800,6 +802,10 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                   style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
                   title="Profil de trading : Investisseur (Long only, min 15 trades, horizons longs), Swing (min 30 trades), Actif (min 50 trades)"
                 >
+                  Entraînement %
+                  <input style={{width:50}} type="number" min="10" max={95-reserve} value={training} onChange={e=>setTraining(Math.max(10,Math.min(95-reserve,+e.target.value)))}/>
+                  Validation {100-reserve-training}% · Test %
+                  <input style={{width:50}} type="number" min="5" max={95-training} value={reserve} onChange={e=>setReserve(Math.max(5,Math.min(95-training,+e.target.value)))}/>
                   Profil
                   <select className="tv-select" value={wizardProfile} onChange={(e) => applyWizardProfile(e.target.value as any)}>
                     <option value="auto">Standard</option>
@@ -858,7 +864,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                       const job = await api.startWizard({
                         symbol, provider, timeframe,
                         initial_capital: capital, fee_pct: feePct, slippage_pct: slippagePct,
-                        fill_on: fillOn, train_pct: trainPct,
+                        fill_on: fillOn, train_pct: Math.round(training*100/(100-reserve)), final_pct: reserve,
                         min_trades: discMinTrades, min_oos_sharpe: discMinSharpe,
                         min_oos_pf: discMinPf, max_dd_pct: discMaxDd,
                         mode: wizardMode,
@@ -936,6 +942,10 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
               </div>
             )}
 
+            {wizardRes?.final_test && <section role="status" style={{padding:14,color:'#efb857'}}>
+              <strong>Test final · {wizardRes.final_test.status}</strong>
+              <p>{wizardRes.final_test.start} → {wizardRes.final_test.end} · Rendement {wizardRes.final_test.metrics.net_profit_pct}% · Drawdown {wizardRes.final_test.metrics.max_drawdown_pct}% · {wizardRes.final_test.metrics.total_trades} transactions</p>
+            </section>}
             {wizardRes && (
               <>
                 <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
@@ -949,7 +959,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                       <MiniStat label="Retour Médian" value={`${wizardRes.monte_carlo.median_return_pct >= 0 ? '+' : ''}${wizardRes.monte_carlo.median_return_pct}%`} color="var(--bull)" />
                       <MiniStat label="Pire 5%" value={`${wizardRes.monte_carlo.p5_return_pct}%`} color="var(--bear)" />
                       <MiniStat label="MaxDD 95e %ile" value={`-${wizardRes.monte_carlo.p95_max_dd_pct}%`} color="var(--bear)" />
-                      <MiniStat label="Prob. Profit" value={`${wizardRes.monte_carlo.prob_profit_pct}%`} />
+                      <MiniStat label="Fréquence positive simulée" value={`${wizardRes.monte_carlo.prob_profit_pct}%`} />
                     </div>
                   </div>
                 )}
@@ -1610,7 +1620,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                   <MiniStat label="Pire 5% (Queue)" value={`${mcRes.p5_return_pct}%`} color="var(--bear)" />
                   <MiniStat label="MaxDD Médian" value={`-${mcRes.median_max_dd_pct}%`} color="var(--bear)" />
                   <MiniStat label="MaxDD 95e %ile" value={`-${mcRes.p95_max_dd_pct}%`} color="var(--bear)" />
-                  <MiniStat label="Prob. Profit" value={`${mcRes.prob_profit_pct}%`} />
+                  <MiniStat label="Fréquence positive simulée" value={`${mcRes.prob_profit_pct}%`} />
                 </div>
               </div>
             )}

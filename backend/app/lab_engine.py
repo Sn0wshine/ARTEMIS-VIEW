@@ -691,23 +691,23 @@ def run_auto_discovery(
     if locked_exit and locked_exit != "auto":
         exits = [x for x in exits if x[0] == locked_exit] or exits
 
-    tasks: list[tuple[str, str, str, str, str, str, pd.Series, pd.Series, float | None]] = []
+    tasks: list[tuple[str, str, str, str, str, str, pd.Series, pd.Series, float | None, pd.Series]] = []
     for e_id, e_lbl, e_sig in entries:
         for f_id, f_lbl, f_sig in filters:
             combined_entry = e_sig & f_sig
             if int(combined_entry.sum()) < max(5, min_trades // 2):
                 continue
             for x_id, x_lbl, x_sig, trail in exits:
-                tasks.append((e_id, e_lbl, f_id, f_lbl, x_id, x_lbl, combined_entry, x_sig, trail))
+                tasks.append((e_id, e_lbl, f_id, f_lbl, x_id, x_lbl, combined_entry, x_sig, trail, f_sig))
 
     total_est = max(1, len(tasks))
     tested = 0
     passed: list[dict[str, Any]] = []
 
-    def _eval_one(task: tuple[str, str, str, str, str, str, pd.Series, pd.Series, float | None]) -> dict[str, Any] | None:
+    def _eval_one(task: tuple[str, str, str, str, str, str, pd.Series, pd.Series, float | None, pd.Series]) -> dict[str, Any] | None:
         if cancel_event and cancel_event.is_set():
             return None
-        e_id, e_lbl, f_id, f_lbl, x_id, x_lbl, combined_entry, x_sig, trail = task
+        e_id, e_lbl, f_id, f_lbl, x_id, x_lbl, combined_entry, x_sig, trail, f_sig = task
         run_cfg = BacktestConfig(
             initial_capital=cfg.initial_capital,
             position_size_mode=cfg.position_size_mode,
@@ -726,7 +726,7 @@ def run_auto_discovery(
         if mode == "short_only":
             sig_dict = {"long_entry": empty, "short_entry": combined_entry, "long_exit": empty, "short_exit": x_sig}
         elif mode == "both":
-            sig_dict = {"long_entry": combined_entry, "short_entry": x_sig & f_sig, "long_exit": x_sig, "short_exit": combined_entry}
+            sig_dict = {"long_entry": combined_entry, "short_entry": x_sig, "long_exit": x_sig, "short_exit": combined_entry}
         else:
             sig_dict = {"long_entry": combined_entry, "short_entry": empty, "long_exit": x_sig, "short_exit": empty}
 
@@ -979,8 +979,14 @@ def run_walk_forward(
         return {"folds": [], "avg_oos_sharpe": 0.0, "avg_oos_profit_pct": 0.0}
 
     resolved = resolve_inputs(script.inputs, inputs)
-    ctx = ScriptContext(df=df, symbol=symbol, provider=provider, timeframe=timeframe, inputs=resolved)
-    signals = script.module.generate_signals(ctx)
+    # Select a small neighbourhood of the first tunable numeric input per fold.
+    variants = [resolved]
+    for field in script.inputs:
+        if field.type in ("int", "float"):
+            step = field.step or (1 if field.type == "int" else .1)
+            for direction in (-1, 1):
+                variants.append(resolve_inputs(script.inputs, {**resolved, field.key: resolved[field.key]+direction*step}))
+            break
 
     window_size = max(60, int(n / (1 + (folds - 1) * (1 - train_ratio))))
     results: list[dict[str, Any]] = []
@@ -993,14 +999,21 @@ def run_walk_forward(
 
         df_is = df.iloc[start:cut].reset_index(drop=True)
         df_oos = df.iloc[cut:end].reset_index(drop=True)
-        sig_is = {k: v.iloc[start:cut].reset_index(drop=True) for k, v in signals.items()}
-        sig_oos = {k: v.iloc[cut:end].reset_index(drop=True) for k, v in signals.items()}
-
-        m_is = run_backtest(df_is, sig_is, cfg)["metrics"]
-        m_oos = run_backtest(df_oos, sig_oos, cfg)["metrics"]
+        from .script_sdk import cutoff, TIMEFRAME_SECONDS
+        def evaluate(frame, params, offset=0):
+            token = cutoff.set(int(frame.time.iloc[-1]) + TIMEFRAME_SECONDS[timeframe])
+            try:
+                ctx = ScriptContext(df=frame, symbol=symbol, provider=provider, timeframe=timeframe, inputs=params)
+                signals = script.module.generate_signals(ctx)
+                sliced = {k:v.iloc[offset:].reset_index(drop=True) for k,v in signals.items()}
+                return run_backtest(frame.iloc[offset:].reset_index(drop=True), sliced, cfg)["metrics"]
+            finally:
+                cutoff.reset(token)
+        m_is, chosen = max(((evaluate(df_is, v), v) for v in variants), key=lambda x:x[0]["sharpe_ratio"])
+        m_oos = evaluate(df.iloc[start:end].reset_index(drop=True), chosen, cut-start)
         results.append(
             {
-                "fold": f + 1,
+                "fold": f + 1, "inputs": chosen,
                 "is_start": _fmt_date(int(df_is["time"].iloc[0])),
                 "oos_start": _fmt_date(int(df_oos["time"].iloc[0])),
                 "oos_end": _fmt_date(int(df_oos["time"].iloc[-1])),
@@ -1129,7 +1142,9 @@ def run_auto_wizard(df_by_tf, symbol, primary_tf, cfg, train_pct=75, final_pct=2
             **options)
     finally:
         cutoff.reset(token)
-    if not result["podium"] or (options.get("cancel_event") and options["cancel_event"].is_set()):
+    if options.get("cancel_event") and options["cancel_event"].is_set():
+        result["podium"] = []
+    if not result["podium"]:
         return result
     champion = result["podium"][0]
     generate, inputs, config = champion.pop("_evaluation")
@@ -1153,7 +1168,7 @@ def run_auto_wizard(df_by_tf, symbol, primary_tf, cfg, train_pct=75, final_pct=2
     return result
 
 
-def _candidate_signals(generate, filter_id):
+def _candidate_signals(generate, filter_id, mode):
     def compute(ctx):
         signals = generate(ctx)
         filters = {
@@ -1164,6 +1179,12 @@ def _candidate_signals(generate, filter_id):
         }
         if filter_id in filters:
             signals["long_entry"] &= filters[filter_id]()
+        if mode == "short_only":
+            signals["long_entry"], signals["short_entry"] = signals["short_entry"], signals["long_entry"]
+            signals["long_exit"], signals["short_exit"] = signals["short_exit"], signals["long_exit"]
+        elif mode == "both":
+            signals["short_entry"] = signals["long_exit"].copy()
+            signals["short_exit"] = signals["long_entry"].copy()
         return signals
     return compute
 
@@ -1278,7 +1299,7 @@ def _select_wizard(
         gen_fn = ns["generate_signals"]
         base_inputs = resolve_inputs(ns.get("INPUTS", []), {})
         ctx0 = ScriptContext(df=primary_df, symbol=symbol, provider="auto", timeframe=primary_tf, inputs=base_inputs)
-        base_sigs = gen_fn(ctx0)
+        base_sigs = _candidate_signals(gen_fn, "none", mode)(ctx0)
 
         best_variant = {
             **cand,
@@ -1386,7 +1407,7 @@ def _select_wizard(
         )
         ns: dict[str, Any] = {}
         exec(compile(code, "<wizard>", "exec"), ns)
-        gen_fn = _candidate_signals(ns["generate_signals"], cand.get("filter2_id"))
+        gen_fn = _candidate_signals(ns["generate_signals"], cand.get("filter2_id"), mode)
         wiz_inputs = resolve_inputs(ns.get("INPUTS", []), {})
 
         for tf in dict.fromkeys((primary_tf, "1d", "4h", "1h")):
@@ -1434,7 +1455,6 @@ def _select_wizard(
         score = _compute_robustness_score(cand["in_sample"], cand["out_of_sample"], mtf_scores, cand_mc)
         podium.append({**cand, "_evaluation": (gen_fn,wiz_inputs,tf_cfg), "mc": cand_mc, "mtf": mtf_scores, "cross_assets": cross_scores, "robustness_score": score})
 
-    mc = run_monte_carlo(top_trades, initial_capital=cfg.initial_capital, simulations=500) if top_trades else None
     podium.sort(key=lambda r: r["robustness_score"], reverse=True)
 
     return {
@@ -1445,7 +1465,7 @@ def _select_wizard(
         "tested_combos": disc["tested_combos"],
         "matched_count": disc["matched_count"],
         "podium": podium,
-        "monte_carlo": mc,
+        "monte_carlo": podium[0]["mc"] if podium else None,
     }
 
 

@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from watchfiles import awatch
 
+from fastapi.middleware.gzip import GZipMiddleware
 from .backtester import BacktestConfig, run_backtest
 from .config import SCRIPTS_DIR, SUPPORTED_TIMEFRAMES
 from .db import (
@@ -133,11 +134,12 @@ async def lifespan(_app: FastAPI):
         collector_task.cancel()
 
 
-app = FastAPI(title="Local TradingView API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Local TradingView API", version="2.0.0", lifespan=lifespan)
 
+app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=2)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:5173","http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -221,6 +223,8 @@ class BacktestRunRequest(BaseModel):
     htf_filter: str | None = None
     train_pct: int = 70
     save_run: bool = True
+    forward_start: int | None = None
+    script_digest: str | None = None
 
 
 class OptimizeRequest(BaseModel):
@@ -353,7 +357,7 @@ class EdgeProfilerRequest(BaseModel):
 # --- Health & Meta ---
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "timeframes": SUPPORTED_TIMEFRAMES}
+    return {"status": "ok", "version": app.version, "timeframes": SUPPORTED_TIMEFRAMES}
 
 
 # --- Market Data ---
@@ -586,6 +590,23 @@ import time as clock
 _workers = ProcessPoolExecutor(max_workers=2)
 
 
+def _dispatch(fn, payload):
+    # FastAPI exceptions cannot be unpickled in the parent process.
+    try:
+        return 200, fn(payload)
+    except HTTPException as exc:
+        return exc.status_code, exc.detail
+    except Exception as exc:
+        return 500, str(exc)
+
+
+def _run_worker(fn, payload, timeout):
+    status, data = _workers.submit(_dispatch, fn, payload).result(timeout=timeout)
+    if status != 200:
+        raise HTTPException(status, data)
+    return data
+
+
 @lru_cache(maxsize=12)
 def _history(symbol, provider, timeframe, limit, before, bucket):
     return load_candles(symbol, provider, timeframe, limit=limit, before=before)
@@ -593,11 +614,12 @@ def _history(symbol, provider, timeframe, limit, before, bucket):
 
 @app.post("/api/indicators/run")
 def run_indicator_endpoint(payload: IndicatorRunRequest):
-    return _workers.submit(_indicator, payload).result(timeout=60)
+    return _run_worker(_indicator, payload, 60)
 
 
 def _indicator(payload):
-    registry.reload_all() if not registry.get_indicator(payload.script_id) else None
+    if not registry.get_indicator(payload.script_id):
+        registry.reload_all()
     script = registry.get_indicator(payload.script_id)
     if not script:
         raise HTTPException(status_code=404, detail=f"Indicator '{payload.script_id}' not found")
@@ -640,7 +662,7 @@ def _indicator(payload):
 
 @app.post("/api/backtest/run")
 def backtest_route(payload: BacktestRunRequest):
-    return _workers.submit(_backtest_worker, payload).result(timeout=300)
+    return _run_worker(_backtest_worker, payload, 300)
 
 
 def _backtest_worker(payload):
@@ -660,6 +682,14 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
             payload.symbol, timeframe=payload.timeframe, provider=prov, limit=min(eff_limit, 5000), refresh=True
         )
     df = candles_to_df(candles)
+    if payload.forward_start:
+        import hashlib
+        from .market_data import TIMEFRAME_SECONDS
+        if payload.save_run or hashlib.sha256(script.path.read_bytes()).hexdigest() != payload.script_digest:
+            raise HTTPException(409, "Version de stratégie différente")
+        df = df[df.time + TIMEFRAME_SECONDS[payload.timeframe] <= clock.time()].reset_index(drop=True)
+        if df.empty or df.time.iloc[-1] < payload.forward_start:
+            return {"waiting": True}
     resolved = resolve_inputs(script.inputs, payload.inputs)
     ctx = ScriptContext(
         df=df,
@@ -701,6 +731,11 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
             atr_tp_mult=payload.atr_tp_mult,
             risk_per_trade_pct=payload.risk_per_trade_pct,
         )
+        if payload.forward_start:
+            idx = int(df.time.searchsorted(payload.forward_start))
+            from .backtester import run_backtest
+            return run_backtest(df.iloc[idx:].reset_index(drop=True),
+                {k:v.iloc[idx:].reset_index(drop=True) for k,v in signals.items()}, cfg, liquidate=False)
         bt = run_backtest_with_split(df, signals, cfg, train_pct=payload.train_pct)
     except Exception as exc:
         logger.exception("Error running backtest %s", payload.strategy_id)

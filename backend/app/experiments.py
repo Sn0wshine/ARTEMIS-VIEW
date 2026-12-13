@@ -8,6 +8,7 @@ from .config import DATA_DIR
 from .db import get_db, list_backtest_runs
 from .script_sdk import resolve_inputs
 
+lock = threading.Lock()
 stop = threading.Event()
 state = {"status": "idle", "done": 0, "total": 0, "details": []}
 
@@ -76,6 +77,9 @@ def migrate():
 
 
 def start():
-    if state["status"] != "running":
+    with lock:
+        if state["status"] == "running":
+            return
+        state.update(status="running")
         stop.clear()
         threading.Thread(target=migrate, daemon=True).start()

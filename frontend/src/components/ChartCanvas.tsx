@@ -743,6 +743,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     };
 
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      if(range) window.dispatchEvent(new CustomEvent("artemis-range",{detail:range}));
       broadcastRange(range);
       if (range && candlesRef.current.length > 0) {
         const nextAway = range.to < candlesRef.current.length - 2;

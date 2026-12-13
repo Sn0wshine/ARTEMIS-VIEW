@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import numpy as np
 import pandas as pd
 
@@ -23,63 +24,42 @@ def sma(series: pd.Series, length: int) -> pd.Series:
     return series.astype("float64").rolling(window=length, min_periods=length).mean()
 
 
-def ema(series: pd.Series, length: int) -> pd.Series:
-    """Pine Script ta.ema: seeded with SMA of first `length` valid bars."""
-    arr = series.to_numpy(dtype="float64")
-    n = len(arr)
-    out = np.full(n, np.nan, dtype="float64")
-    if length <= 0 or n < length:
-        return pd.Series(out, index=series.index)
-
-    alpha = 2.0 / (length + 1.0)
-    # Find first window of `length` non-NaN values
-    start = -1
-    for i in range(length - 1, n):
-        window = arr[i - length + 1 : i + 1]
+@lru_cache(maxsize=64)
+def _smooth_prefix(raw: bytes, length: int, alpha: float) -> np.ndarray:
+    """Cache only the stable prefix. Values are copied before returning to scripts."""
+    values = np.frombuffer(raw, dtype="float64")
+    out = np.full(len(values), np.nan)
+    for i in range(length - 1, len(values)):
+        window = values[i-length+1:i+1]
         if not np.isnan(window).any():
-            out[i] = float(np.mean(window))
-            start = i + 1
+            out[i] = np.mean(window)
+            for k in range(i+1, len(values)):
+                out[k] = out[k-1] if np.isnan(values[k]) else alpha*values[k] + (1-alpha)*out[k-1]
             break
+    return out
 
-    if start == -1:
-        return pd.Series(out, index=series.index)
 
-    for i in range(start, n):
-        if np.isnan(arr[i]):
-            out[i] = out[i - 1]
-        else:
-            out[i] = alpha * arr[i] + (1.0 - alpha) * out[i - 1]
-
+def _smooth(series, length, alpha):
+    arr = series.to_numpy(dtype="float64")
+    if length <= 0 or len(arr) < length:
+        return pd.Series(np.nan, index=series.index)
+    out = np.empty(len(arr))
+    # Bound retained memory even for very deep histories.
+    fn = _smooth_prefix if len(arr) <= 50000 else _smooth_prefix.__wrapped__
+    out[:-1] = fn(arr[:-1].tobytes(), length, alpha)
+    if len(arr) == 1 or np.isnan(out[-2]):
+        out[-1] = np.mean(arr[-length:])
+    else:
+        out[-1] = out[-2] if np.isnan(arr[-1]) else alpha*arr[-1] + (1-alpha)*out[-2]
     return pd.Series(out, index=series.index)
+
+
+def ema(series: pd.Series, length: int) -> pd.Series:
+    return _smooth(series, length, 2.0/(length+1) if length > 0 else 0)
 
 
 def rma(series: pd.Series, length: int) -> pd.Series:
-    """Pine Script ta.rma (Wilder's moving average): SMA seed, alpha = 1/length."""
-    arr = series.to_numpy(dtype="float64")
-    n = len(arr)
-    out = np.full(n, np.nan, dtype="float64")
-    if length <= 0 or n < length:
-        return pd.Series(out, index=series.index)
-
-    alpha = 1.0 / float(length)
-    start = -1
-    for i in range(length - 1, n):
-        window = arr[i - length + 1 : i + 1]
-        if not np.isnan(window).any():
-            out[i] = float(np.mean(window))
-            start = i + 1
-            break
-
-    if start == -1:
-        return pd.Series(out, index=series.index)
-
-    for i in range(start, n):
-        if np.isnan(arr[i]):
-            out[i] = out[i - 1]
-        else:
-            out[i] = alpha * arr[i] + (1.0 - alpha) * out[i - 1]
-
-    return pd.Series(out, index=series.index)
+    return _smooth(series, length, 1.0/length if length > 0 else 0)
 
 
 def stdev(series: pd.Series, length: int) -> pd.Series:

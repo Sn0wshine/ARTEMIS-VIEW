@@ -33,6 +33,7 @@ def run_backtest(
     df: pd.DataFrame,
     signals: dict[str, pd.Series],
     config: BacktestConfig | None = None,
+    *, liquidate: bool = True,
 ) -> dict[str, Any]:
     cfg = config or BacktestConfig()
     n = len(df)
@@ -305,10 +306,12 @@ def run_backtest(
         )
 
     # Close any open position at last close for final accounting
-    if pos_side != 0:
+    if pos_side != 0 and liquidate:
         _close_position(n - 1, closes[-1], "EOD")
         equity_curve[-1]["equity"] = round(cash, 2)
 
+    if not liquidate:
+        cash = mtm
     if equity_curve:
         max_dd_abs = max(max_dd_abs, peak_equity - cash)
         max_dd_pct = max(max_dd_pct, 100 * (peak_equity - cash) / peak_equity)
@@ -349,6 +352,7 @@ def run_backtest(
     algo_score = int(round(s_pts + pf_pts + dd_pts + n_pts))
 
     return {
+        "open_quantity": float(pos_qty * pos_side),
         "metrics": {
             "algo_score": algo_score,
             "initial_capital": round(cfg.initial_capital, 2),
