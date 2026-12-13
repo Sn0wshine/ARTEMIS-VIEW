@@ -372,3 +372,31 @@ def test_exported_htf_filter_uses_discovery_masks(filter_id):
     masks = lab.compute_htf_trend_masks(frame, "1h", "4h", htf)
     for key, mask in (("long_entry", masks[filter_id][0]), ("short_entry", masks[filter_id][1])):
         pd.testing.assert_series_equal(actual[key], base[key].fillna(False).astype(bool) & mask)
+
+
+def test_wizard_cross_asset_uses_champion_signal_and_risk(monkeypatch, tmp_path):
+    from app import db
+    from app.script_sdk import ScriptContext, resolve_inputs
+    from dataclasses import replace
+    from test_engine import _make_synthetic_df
+    connect = db.get_db
+    monkeypatch.setattr(db, "get_db", lambda: connect(tmp_path / "wizard.db"))
+    frame = _make_synthetic_df(1200)
+    cross = _make_synthetic_df(1200)
+    cross[["open", "high", "low", "close"]] *= 2
+    cfg = BacktestConfig(fee_pct=.12, slippage_pct=.04, position_size_value=50)
+    result = lab.run_auto_wizard({"1h": frame}, "TEST", "1h", cfg, mode="both",
+        cross_asset_dfs={"CROSS": cross}, min_trades=1, min_oos_sharpe=-100, min_oos_pf=0,
+        locked_entry="ema_9_21", locked_filter="none", locked_exit="rsi_70", locked_htf_filter="htf_none")
+    c = result["podium"][0]
+    _, code = lab.build_discovered_strategy_code(c["entry_id"], c["filter_id"], c["exit_id"],
+        filter2_id=c["filter2_id"], mode="both", htf_tf=c["htf_tf"], htf_filter_id=c["htf_filter_id"])
+    ns = {}
+    exec(compile(code, "<test>", "exec"), ns)
+    selected = cross.iloc[:960].reset_index(drop=True)
+    ctx = ScriptContext(selected, "CROSS", "auto", "1h", resolve_inputs(ns["INPUTS"], {}))
+    risk = replace(cfg, allow_short=True, atr_sl_mult=c["atr_sl_mult"], atr_tp_mult=c["atr_tp_mult"],
+                   trailing_stop_pct=c["trailing_stop_pct"])
+    expected = run_backtest(selected, ns["generate_signals"](ctx), risk)["metrics"]
+    assert c["cross_assets"]["CROSS"]["profit_pct"] == expected["net_profit_pct"]
+    assert c["cross_assets"]["CROSS"]["trades"] == expected["total_trades"]

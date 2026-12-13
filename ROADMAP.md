@@ -34,7 +34,7 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 - [ ] Tester le parcours complet du Wizard en modes long et short, avec filtres, risque, multi-actifs et unités de temps différentes.
 - [ ] Prouver par des tests que la modification de la période finale ne change ni la sélection ni les paramètres du champion, y compris lors des lectures secondaires.
-- [ ] Vérifier les avertissements de réutilisation et signaler les périodes dont l'historique est inconnu.
+- [x] Vérifier les avertissements de réutilisation et signaler les périodes dont l'historique est inconnu sur les scénarios automatisés.
 - [ ] Vérifier que les résultats affichés, les paramètres exportés et les simulations ultérieures correspondent à la stratégie réellement sélectionnée.
 
 **Critère de passage** : rapport cohérent sur données synthétiques et jeux d'historique représentatifs, avec limites statistiques explicites.
@@ -74,7 +74,7 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 ## Vérifications déjà réalisées
 
-Sur la branche en cours, les tests automatisés couvrent notamment les inversions, gaps, frais, glissement et données invalides, ainsi que les clôtures mensuelles et les limites temporelles appliquées au cache. Le Wizard est testé sur des données synthétiques en modes long, short et mixte avec un filtre 4 h, et les performances d'un candidat sont comparées à celles de son script exporté. Les onze filtres HTF sont comparés aux masques de découverte. Des tests modifient la période finale en 1 h et en 4 h et vérifient que le classement reste inchangé. La compilation du frontend a réussi. Des essais antérieurs ont couvert le replay et l'affichage de la bibliothèque.
+Sur la branche en cours, les tests automatisés couvrent notamment les inversions, gaps, frais, glissement et données invalides, ainsi que les clôtures mensuelles et les limites temporelles appliquées au cache. Le Wizard est testé sur des données synthétiques en modes long, short et mixte avec un filtre 4 h, et les performances d'un candidat sont comparées à celles de son script exporté. Les onze filtres HTF sont comparés aux masques de découverte. Un scénario multi-actifs compare les résultats à une simulation indépendante. Des tests modifient la période finale en 1 h et en 4 h et vérifient que le classement reste inchangé. La compilation du frontend a réussi. Des essais dans le navigateur ont couvert les paramètres de risque du laboratoire, le replay et l'affichage de la bibliothèque.
 
 Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus. Il reste notamment à vérifier davantage de filtres et de profils de risque du Wizard, les calendriers de marché, les combinaisons multi-actifs et le parcours complet dans l'interface après sauvegarde puis réutilisation d'une stratégie exportée.
 
