@@ -27,6 +27,8 @@ Cette version modifie le calcul des performances et le classement des stratégie
 
 ## Expériences
 
+- Le meilleur résultat proposé dans la bibliothèque est limité aux expériences dont les empreintes des modules de calcul et du script correspondent aux fichiers actuels. Les résultats d'origine restent consultables. Cette comparaison ne vérifie pas les versions des dépendances externes.
+- La reprise des archives est idempotente pour une même version des composants et du script. Elle peut créer une nouvelle simulation liée à l'archive lorsqu'une de ces versions change.
 - Instantanés compressés du script, du moteur et des séries utilisées par les backtests manuels enregistrés. Conservation de la configuration et des métriques par période. Signalement des erreurs de sauvegarde.
 - Bibliothèque avec références vers les archives d’origine. Les anciennes performances sans version sont exclues de la sélection du meilleur résultat courant.
 - Reprise automatique des simulations exploitables, avec bilan des champs ignorés ou remplacés. Les anciennes simulations sans preuve suffisante conservent le statut de nouvelle simulation. Les scripts manquants restent signalés.

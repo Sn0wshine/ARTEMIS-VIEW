@@ -13,6 +13,12 @@ stop = threading.Event()
 state = {"status": "idle", "done": 0, "total": 0, "details": []}
 
 
+def current_components():
+    """Fingerprint every local module used for market alignment and backtests."""
+    modules = ("backtester.py", "pine_ta.py", "script_sdk.py", "market_data.py", "lab_engine.py", "main.py")
+    return {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest() for name in modules}
+
+
 def snapshot(script, frame, ctx, request, provider, extra=None):
     root = DATA_DIR / "snapshots"
     root.mkdir(exist_ok=True)
@@ -28,7 +34,7 @@ def snapshot(script, frame, ctx, request, provider, extra=None):
     frames = {**ctx._mtf_cache, ctx.timeframe: frame}
     if extra is not None:
         frames["filter"] = extra
-    return dict(version="2.0.0", provider=provider, request=request.model_dump(),
+    return dict(version="2.0.0", provider=provider, request=request.model_dump(), components=current_components(),
                 script=store(script.path.read_bytes()),
                 engine=store(Path(__file__).with_name("backtester.py").read_bytes()),
                 data={tf: store(df.to_csv(index=False).encode()) for tf, df in frames.items()})
@@ -39,8 +45,21 @@ def migrate():
     state.update(status="running", done=0, details=[])
     try:
         rows = list_backtest_runs(-1)
-        completed = {r["params"].get("_original") for r in rows}
-        pending = [r for r in rows if "_v2" not in r["params"] and r["id"] not in completed]
+        components = current_components()
+        completed = {}
+        for result in rows:
+            provenance = result["params"].get("_v2")
+            original = result["params"].get("_original")
+            if original is not None and isinstance(provenance, dict) and provenance.get("components") == components:
+                completed.setdefault(original, set()).add(provenance.get("script"))
+        pending = []
+        for row in rows:
+            if "_v2" in row["params"]:
+                continue
+            script = registry.get_strategy(row["strategy_id"])
+            digest = hashlib.sha256(script.path.read_bytes()).hexdigest() if script else None
+            if digest not in completed.get(row["id"], set()):
+                pending.append(row)
         state.update(total=len(pending))
         for row in pending:
             if stop.is_set():
@@ -74,6 +93,19 @@ def migrate():
         state.update(status="done")
     except Exception as exc:
         state.update(status="error", error=str(exc))
+    finally:
+        # Keep the latest report after a restart without exposing partial JSON.
+        import os
+        import tempfile
+        directory = DATA_DIR / "snapshots"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as report:
+                json.dump(state, report, ensure_ascii=False)
+                temporary = report.name
+            os.replace(temporary, directory / "migration.json")
+        except OSError:
+            state["report_error"] = "Le bilan de migration n'a pas pu être sauvegardé."
 
 
 def start():

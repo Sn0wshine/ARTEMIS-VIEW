@@ -25,7 +25,7 @@ Le terminal écoute sur localhost:5173. L’API utilise 127.0.0.1:8000. Fermer l
 
 ## Archives et sauvegarde
 
-Sauvegarder le dossier data et les scripts avant une migration, services arrêtés. Dans l’Atelier, « Reprendre » traite automatiquement les archives sans résultat lié. L’annulation intervient entre deux simulations. Les anciens résultats restent disponibles. Les simulations reprises utilisent les réglages actuels quand un paramètre manque. Les empreintes identifient les fichiers compressés stockés dans data/snapshots. Conserver la base SQLite et ce dossier ensemble. Les données de marché, les rapports locaux et les instantanés sont exclus du dépôt.
+Sauvegarder le dossier data et les scripts avant une migration, services arrêtés. Dans l’Atelier, « Reprendre » traite les archives qui n'ont pas encore été simulées avec les versions actuelles du moteur et du script. L’annulation intervient entre deux simulations. Les anciens résultats restent disponibles. Les simulations reprises utilisent les réglages actuels quand un paramètre manque. Les empreintes identifient les fichiers compressés stockés dans data/snapshots. Conserver la base SQLite et ce dossier ensemble. Les données de marché, les rapports locaux et les instantanés sont exclus du dépôt.
 
 ## Contrôles de développement
 

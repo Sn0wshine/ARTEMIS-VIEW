@@ -389,7 +389,8 @@ def delete_backtest_run(run_id: int, db_path: Path = DB_PATH) -> None:
         conn.execute("DELETE FROM backtest_runs WHERE id = ?", (int(run_id),))
 
 
-def get_best_runs_by_strategy(db_path: Path = DB_PATH) -> dict[str, dict[str, Any]]:
+def get_best_runs_by_strategy(db_path: Path = DB_PATH, *, components: dict[str, str] | None = None,
+                              scripts: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
     """Return best recorded algo_score and params per strategy_id from SQLite."""
     best: dict[str, dict[str, Any]] = {}
     with get_db(db_path) as conn:
@@ -403,7 +404,10 @@ def get_best_runs_by_strategy(db_path: Path = DB_PATH) -> dict[str, dict[str, An
                 params = json.loads(r["params_json"])
             except Exception:
                 continue
-            if "_v2" not in params:
+            provenance = params.get("_v2")
+            if not isinstance(provenance, dict) or components is None or scripts is None:
+                continue
+            if provenance.get("components") != components or provenance.get("script") != scripts.get(sid):
                 continue
             params.pop("_v2")
             params.pop("_original", None)

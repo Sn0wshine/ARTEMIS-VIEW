@@ -26,7 +26,7 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 - [ ] Vérifier les entrées, sorties et inversions avec des exemples de référence, en incluant frais, glissement, gaps, stops, positions courtes et fin d'historique.
 - [ ] Vérifier le traitement des bougies non clôturées, des données manquantes, des fuseaux et des calendriers de marché.
 - [ ] Tester le Monte-Carlo, le Sharpe et le Walk-Forward sur des cas dont les résultats sont calculables indépendamment.
-- [ ] Confirmer que les changements de moteur ne mélangent pas les résultats des anciennes et nouvelles générations.
+- [x] Vérifier que le classement automatique sépare les résultats selon les empreintes enregistrées du moteur et du script. Les dépendances externes restent à versionner pour garantir une reproduction complète.
 
 **Critère de passage** : tests de non-régression reproductibles et hypothèses d'exécution documentées pour les cas ambigus.
 
@@ -78,4 +78,4 @@ Sur la branche en cours, les tests automatisés couvrent notamment les inversion
 
 Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus. Il reste notamment à vérifier davantage de filtres et de profils de risque du Wizard, les calendriers de marché, les combinaisons multi-actifs et le parcours complet dans l'interface après sauvegarde puis réutilisation d'une stratégie exportée.
 
-Sur la machine examinée, une sauvegarde de la base avant reprise a été créée dans `data/pre-v2.sqlite`. Les résultats locaux et les instantanés ne sont pas publiés dans GitHub.
+Sur la machine examinée, une sauvegarde de la base avant reprise a été créée dans `data/pre-v2.sqlite`. Les 54 stratégies exploitables ont été relancées après les corrections du moteur et associées à leurs archives. Un second passage ne relance pas ces 54 simulations et signale toujours les trois scripts manquants. Les résultats locaux et les instantanés ne sont pas publiés dans GitHub.

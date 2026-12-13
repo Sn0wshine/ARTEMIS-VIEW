@@ -529,7 +529,11 @@ def list_indicators_endpoint():
 
 @app.get("/api/scripts/strategies")
 def list_strategies_endpoint():
-    best_map = get_best_runs_by_strategy()
+    import hashlib
+    strategies = registry.list_strategies()
+    scripts = {s["id"]: hashlib.sha256(registry.get_strategy(s["id"]).path.read_bytes()).hexdigest()
+               for s in strategies}
+    best_map = get_best_runs_by_strategy(components=experiments.current_components(), scripts=scripts)
     strategies = []
     for s in registry.list_strategies():
         b = best_map.get(s["id"])

@@ -271,6 +271,65 @@ def test_export_preserves_risk_and_does_not_overwrite_other_risk_profiles(tmp_pa
     assert metadata["backtest_mode"] == "short_only"
 
 
+def test_best_scores_do_not_mix_engine_or_script_versions(tmp_path):
+    from app.db import init_db, save_backtest_run, get_best_runs_by_strategy
+    database = tmp_path / "runs.db"
+    init_db(database)
+    def save(score, provenance):
+        save_backtest_run("strategy", "TEST", "1h", {"_v2": provenance, "window": 5},
+                          {"algo_score": score}, db_path=database)
+    save(99, {"components": {"engine": "old"}, "script": "same"})
+    save(98, {"components": {"engine": "new"}, "script": "old"})
+    save(97, {"engine": "legacy"})
+    save(42, {"components": {"engine": "new"}, "script": "same"})
+    result = get_best_runs_by_strategy(database, components={"engine": "new"}, scripts={"strategy": "same"})
+    assert result["strategy"]["best_score"] == 42
+    assert result["strategy"]["best_params"] == {"window": 5}
+    assert get_best_runs_by_strategy(database) == {}
+
+
+def test_legacy_replay_is_idempotent_per_engine_and_script(monkeypatch, tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+    from app import db, experiments, main
+    database = tmp_path / "runs.db"
+    db.init_db(database)
+    with db.get_db(database) as conn:
+        conn.execute("INSERT INTO candles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     ("TEST", "yahoo", "1h", 1700000000, 100, 101, 99, 100, 1))
+    original = db.save_backtest_run("strategy", "TEST", "1h", {}, {}, db_path=database)
+    script_path = tmp_path / "strategy.py"
+    script_path.write_text("version one", encoding="utf-8")
+    script = SimpleNamespace(id="strategy", path=script_path, inputs=[])
+    monkeypatch.setattr(main.registry, "get_strategy", lambda _: script)
+    monkeypatch.setattr(experiments, "get_db", lambda: db.get_db(database))
+    monkeypatch.setattr(experiments, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(experiments, "list_backtest_runs", lambda limit: db.list_backtest_runs(limit, database))
+    version = {"engine": "one"}
+    monkeypatch.setattr(experiments, "current_components", lambda: version.copy())
+    def replay(request, original, changes):
+        provenance = {"components": version.copy(), "script": hashlib.sha256(script_path.read_bytes()).hexdigest()}
+        run = db.save_backtest_run(request.strategy_id, request.symbol, request.timeframe,
+            {"_v2": provenance, "_original": original}, {}, db_path=database)
+        return {"run_id": run}
+    monkeypatch.setattr(main, "run_backtest_endpoint", replay)
+    experiments.stop.clear()
+    for expected in (1, 0):
+        experiments.migrate()
+        assert experiments.state["total"] == expected
+    version["engine"] = "two"
+    experiments.migrate()
+    assert experiments.state["total"] == 1
+    script_path.write_text("version two", encoding="utf-8")
+    experiments.migrate()
+    assert experiments.state["total"] == 1
+    assert len(db.list_backtest_runs(-1, database)) == 4
+    assert db.list_backtest_runs(-1, database)[-1]["id"] == original
+    import json
+    report = json.loads((tmp_path / "snapshots" / "migration.json").read_text(encoding="utf-8"))
+    assert report["status"] == "done" and report["done"] == 1
+
+
 def test_optimizer_receives_risk_configuration(monkeypatch):
     from app import main
     from types import SimpleNamespace
