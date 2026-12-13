@@ -50,6 +50,18 @@ def test_fee_once():
     assert r["metrics"]["net_profit"] == r["trades"][0]["pnl"]
 
 
+@pytest.mark.parametrize("side, expected_pnl", [("long_entry", -200.0), ("short_entry", -200.0)])
+def test_end_of_history_fee_accounting_against_reference(side, expected_pnl):
+    frame = bars(4)
+    result = run_backtest(frame, {side: frame.index == 0},
+        BacktestConfig(initial_capital=10100, fee_pct=1, slippage_pct=0))
+    trade = result["trades"][0]
+    assert trade["exit_reason"] == "EOD"
+    assert trade["fees"] == 200
+    assert trade["pnl"] == expected_pnl
+    assert result["metrics"]["final_equity"] == 9900
+
+
 @pytest.mark.parametrize("side", ["long_entry", "short_entry"])
 def test_reference_fill_with_slippage(side):
     df = bars(3)
@@ -341,3 +353,22 @@ def test_wizard_htf_final_data_cannot_change_selection(monkeypatch, tmp_path):
     first = lab.run_auto_wizard({"1h": base, "4h": htf}, "TEST", "1h", BacktestConfig(), **opts)
     second = lab.run_auto_wizard({"1h": base, "4h": revised}, "TEST", "1h", BacktestConfig(), **opts)
     assert first["podium"] and first["podium"] == second["podium"]
+
+
+@pytest.mark.parametrize("filter_id", ["htf_ema50", "htf_ema200", "htf_ema20_50", "htf_supertrend",
+    "htf_adx20", "htf_artemis", "htf_alf", "htf_pkama", "htf_kama_cloud", "htf_dyn_channel", "htf_channel_step"])
+def test_exported_htf_filter_uses_discovery_masks(filter_id):
+    from app.script_sdk import ScriptContext, resolve_inputs
+    from test_engine import _make_synthetic_df
+    frame = _make_synthetic_df(1600)
+    htf = lab._resample_df_to_htf(frame, "4h")
+    _, code = lab.build_discovered_strategy_code("ema_9_21", "none", "rsi_70",
+        mode="both", filter2_id="adx20", htf_tf="4h", htf_filter_id=filter_id)
+    ns = {}
+    exec(compile(code, "<test>", "exec"), ns)
+    ctx = ScriptContext(frame, "TEST", "auto", "1h", resolve_inputs(ns["INPUTS"], {}), mtf_cache={"4h": htf})
+    actual = ns["generate_signals"](ctx)
+    base = lab._candidate_signals(ns["_base_signals"], "adx20", "both")(ctx)
+    masks = lab.compute_htf_trend_masks(frame, "1h", "4h", htf)
+    for key, mask in (("long_entry", masks[filter_id][0]), ("short_entry", masks[filter_id][1])):
+        pd.testing.assert_series_equal(actual[key], base[key].fillna(False).astype(bool) & mask)
