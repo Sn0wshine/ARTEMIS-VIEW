@@ -1,0 +1,44 @@
+# ArtemisView 2.0.0 · 13 décembre 2026
+
+Cette version modifie le calcul des performances et le classement des stratégies. Les résultats historiques restent consultables. Comparer les simulations à configuration et période équivalentes.
+
+## Moteur de simulation
+
+- À l’ouverture suivante, calcul de la taille et des seuils ATR avec la dernière bougie connue. Le plus haut et le plus bas futurs de la bougie d’entrée ne modifient plus la quantité initiale.
+- Correction du double prélèvement de la commission d’entrée dans le solde de sortie. Prise en compte de la liquidation finale dans le drawdown.
+- Les nouveaux extrêmes resserrent le stop suiveur à partir de la bougie suivante. En cas de conflit intrabougie, priorité au stop. La trajectoire exacte reste inconnue avec des données OHLC.
+- Annualisation du Sharpe selon la fréquence observée sur la durée écoulée. Les périodes courtes et irrégulières restent sensibles à cette approximation.
+- Monte-Carlo par tirage avec remise des rendements du compte, avec repli sur le rendement des trades anciens. La fréquence positive simulée décrit cet échantillon et ne constitue pas une prévision.
+- Walk-Forward avec fenêtres glissantes et sélection locale sur l’entraînement de chaque fenêtre. Exploration du premier paramètre numérique autour de la valeur initiale, paramètres fixes en son absence.
+
+## Wizard et validation
+
+- Découpage configurable dans l’interface, par défaut 60 % entraînement, 20 % validation et 20 % test. Les bornes dépendent du nombre de bougies et des minimums du moteur.
+- Réservation de la fin de l’historique avant la découverte. Coupure commune des séries multi-actifs et multi-unités de temps et limitation des lectures secondaires du SDK.
+- Calcul du Monte-Carlo par candidat, reprise des paramètres ATR dans les comparaisons et association du rapport au premier du classement définitif.
+- Évaluation automatique du champion après sélection. Enregistrement du rapport dans SQLite. En cas de recoupement connu, avertissement « Simulation exploratoire » sans interrompre la recherche. Si l’historique antérieur est incomplet, l’indépendance reste invérifiable.
+- La journalisation suit les évaluations finales du Wizard par symbole. Elle ne peut pas établir à elle seule qu’une période n’a jamais été consultée par d’autres outils.
+
+## Expériences
+
+- Instantanés compressés du script, du moteur et des séries utilisées par les backtests manuels enregistrés. Conservation de la configuration et des métriques par période. Signalement des erreurs de sauvegarde.
+- Bibliothèque avec références vers les archives d’origine. Les anciennes performances sans version sont exclues de la sélection du meilleur résultat courant.
+- Reprise automatique des simulations exploitables, avec bilan des champs ignorés ou remplacés. Les anciennes simulations sans preuve suffisante conservent le statut de nouvelle simulation. Les scripts manquants restent signalés.
+- Les instantanés ne capturent pas toutes les dépendances Python et les ressources externes des scripts.
+
+## Terminal et performances
+
+- Atelier accessible par Ctrl+K, recherche de commandes, profils, visibilité collective des indicateurs, replay pas à pas et courbe de comparaison BTC/USDT ou ETH/USDT synchronisée sur la plage du graphique principal.
+- Alerte locale sur seuils simultanés de prix et de volume. Diagnostic de connexion, âge de la bougie et intervalles longs. Reconnexion du flux et rafraîchissement périodique pour les autres sources.
+- Recalcul en direct ou sur clôtures. Cache borné des préfixes EMA et RMA, recalcul du dernier point, regroupement des requêtes identiques en cours, cache court des historiques et compression HTTP. Les scripts personnalisés peuvent encore recalculer leur historique complet.
+- Exécution des requêtes interactives d’indicateurs et de backtests dans deux processus de calcul. Le chargement des scripts et certaines tâches du laboratoire restent dans le serveur. Cette séparation ne constitue pas un bac à sable de sécurité.
+
+## Simulation prospective
+
+- Portefeuille manuel local avec solde initial de 10 000 unités, frais de 0,1 %, achats et ventes fictifs et journal. Pas de conversion entre devises. Utiliser une même devise de cotation.
+- Suivi d’une stratégie v2 à la fois sur les nouvelles clôtures, comparaison des rendements historique et prospectif, position ouverte et transactions. Aucun envoi d’ordre à un courtier.
+- Fonctionnalités IA inchangées.
+
+## Mise à jour
+
+Redémarrer le backend et le frontend ensemble. Les données et instantanés restent locaux. Voir le [guide de démarrage](README.md) pour les commandes, les limites et la reprise.
