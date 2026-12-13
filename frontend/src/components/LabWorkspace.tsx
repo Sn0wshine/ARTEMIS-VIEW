@@ -1118,6 +1118,10 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                               onStrategiesUpdated(exp.strategies);
                               setStrategyId(exp.strategy_id);
                               setAllowShort(wizardMode !== 'long_only');
+                              setSlPct('');
+                              setTpPct('');
+                              setRiskPct('');
+                              setManualHtfFilter('none');
                               setAtrSlMult(c.atr_sl_mult == null ? '' : String(c.atr_sl_mult));
                               setAtrTpMult(c.atr_tp_mult == null ? '' : String(c.atr_tp_mult));
                               setTrailingPct(c.trailing_stop_pct == null ? '' : String(c.trailing_stop_pct));
@@ -2173,6 +2177,10 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
           if (s.backtest_mode) setAllowShort(s.backtest_mode !== 'long_only');
           if (s.backtest_defaults && Object.keys(s.backtest_defaults).length) {
             const risk = s.backtest_defaults;
+            setSlPct('');
+            setTpPct('');
+            setRiskPct('');
+            setManualHtfFilter('none');
             setAtrSlMult(risk.atr_sl_mult == null ? '' : String(risk.atr_sl_mult));
             setAtrTpMult(risk.atr_tp_mult == null ? '' : String(risk.atr_tp_mult));
             setTrailingPct(risk.trailing_stop_pct == null ? '' : String(risk.trailing_stop_pct));

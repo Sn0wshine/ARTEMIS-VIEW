@@ -685,11 +685,17 @@ def run_auto_discovery(
     ]
 
     if locked_entry and locked_entry != "auto":
-        entries = [e for e in entries if e[0] == locked_entry] or entries
+        entries = [e for e in entries if e[0] == locked_entry]
+        if not entries:
+            raise ValueError(f"Entrée inconnue ou indisponible : {locked_entry}")
     if locked_filter and locked_filter != "auto":
-        filters = [f for f in filters if f[0] == locked_filter] or filters
+        filters = [f for f in filters if f[0] == locked_filter]
+        if not filters:
+            raise ValueError(f"Filtre inconnu : {locked_filter}")
     if locked_exit and locked_exit != "auto":
-        exits = [x for x in exits if x[0] == locked_exit] or exits
+        exits = [x for x in exits if x[0] == locked_exit]
+        if not exits:
+            raise ValueError(f"Sortie inconnue : {locked_exit}")
 
     tasks: list[tuple[str, str, str, str, str, str, pd.Series, pd.Series, float | None, pd.Series]] = []
     for e_id, e_lbl, e_sig in entries:
@@ -1275,10 +1281,13 @@ def _select_wizard(
     ]
     if locked_risk and locked_risk != "auto":
         risk_profiles = [(lbl, sl, tp, tr) for rid, lbl, sl, tp, tr in all_risk_profiles if rid == locked_risk]
+        if not risk_profiles:
+            raise ValueError(f"Profil de risque inconnu : {locked_risk}")
     else:
         risk_profiles = [(lbl, sl, tp, tr) for _rid, lbl, sl, tp, tr in all_risk_profiles]
     if not risk_profiles:
         risk_profiles = [("Sortie pure", None, None, None)]
+    required_risk_label = risk_profiles[0][0] if locked_risk and locked_risk != "auto" else None
     second_filters = [
         ("none", "Aucun 2e filtre", pd.Series(True, index=primary_df.index)),
         ("chop52", "CHOP(14)<52", ta.choppiness(primary_df["high"], primary_df["low"], primary_df["close"], 14) < 52.0),
@@ -1372,7 +1381,12 @@ def _select_wizard(
                 if is_m["sharpe_ratio"] < min_oos_sharpe or oos_m["sharpe_ratio"] < min_oos_sharpe:
                     continue
                 rank = min(is_m["sharpe_ratio"], oos_m["sharpe_ratio"]) + mm.get("algo_score", 0) / 100.0
-                if rank > best_variant["evolved_rank"] or (locked_htf_filter and locked_htf_filter not in ("auto", "htf_none", "none") and best_variant["htf_filter_id"] == "htf_none"):
+                previous_matches = (
+                    (not required_risk_label or best_variant["risk_label"] == required_risk_label)
+                    and (not locked_htf_filter or locked_htf_filter in ("auto", "htf_none", "none")
+                         or best_variant["htf_filter_id"] == locked_htf_filter)
+                )
+                if rank > best_variant["evolved_rank"] or not previous_matches:
                     best_variant = {
                         **cand,
                         "filter2_id": f2_id,
@@ -1391,6 +1405,8 @@ def _select_wizard(
                     }
 
         if locked_htf_filter not in (None, "auto", "htf_none", "none") and best_variant["htf_filter_id"] != locked_htf_filter:
+            continue
+        if required_risk_label and best_variant["risk_label"] != required_risk_label:
             continue
         evolved_pool.append(best_variant)
 

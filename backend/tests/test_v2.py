@@ -251,6 +251,8 @@ def test_exported_wizard_matches_selected_metrics(mode, monkeypatch, tmp_path):
 def test_unknown_discovered_components_fail_closed():
     with pytest.raises(ValueError):
         lab.build_discovered_strategy_code("unknown", "none", "rsi_70")
+    with pytest.raises(ValueError):
+        lab.run_auto_discovery(bars(300), "TEST", "1h", BacktestConfig(), locked_filter="unknown")
 
 
 def test_export_preserves_risk_and_does_not_overwrite_other_risk_profiles(tmp_path):
@@ -459,3 +461,17 @@ def test_wizard_cross_asset_uses_champion_signal_and_risk(monkeypatch, tmp_path)
     expected = run_backtest(selected, ns["generate_signals"](ctx), risk)["metrics"]
     assert c["cross_assets"]["CROSS"]["profit_pct"] == expected["net_profit_pct"]
     assert c["cross_assets"]["CROSS"]["trades"] == expected["total_trades"]
+
+
+@pytest.mark.parametrize("locked,label", [("none", "Sortie pure"), ("atr_2_4", "SL 2×ATR / TP 4×ATR"),
+    ("atr_2.5_6", "SL 2.5×ATR / TP 6×ATR"), ("trail_10", "Trailing 10%"), ("trail_15", "Trailing 15%")])
+def test_wizard_respects_locked_risk(locked, label, monkeypatch, tmp_path):
+    from app import db
+    from test_engine import _make_synthetic_df
+    connect = db.get_db
+    monkeypatch.setattr(db, "get_db", lambda: connect(tmp_path / "wizard.db"))
+    result = lab.run_auto_wizard({"1h": _make_synthetic_df(1200)}, "TEST", "1h", BacktestConfig(),
+        min_trades=1, min_oos_sharpe=-100, min_oos_pf=0, locked_entry="ema_9_21",
+        locked_filter="none", locked_exit="rsi_70", locked_htf_filter="htf_none", locked_risk=locked)
+    assert result["podium"]
+    assert all(c["risk_label"] == label for c in result["podium"])

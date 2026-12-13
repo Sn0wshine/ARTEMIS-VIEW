@@ -18,6 +18,7 @@ Cette version modifie le calcul des performances et le classement des stratégie
 ## Wizard et validation
 
 - Les filtres secondaires, les modes long et short et les filtres multi-unités de temps sont repris dans le code des stratégies exportées. Les calculs de sélection et les exports utilisent les mêmes masques. Les paramètres ATR et de stop suiveur du champion sont enregistrés avec sa stratégie, restaurés à sa sélection et transmis lors de son optimisation ou de son affichage sur le graphique.
+- Un profil de risque explicitement imposé reste obligatoire pour les candidats sélectionnés. Les entrées, filtres, sorties et profils de risque inconnus sont signalés au lieu d'être remplacés silencieusement par une recherche automatique.
 - Vérification de la limite temporelle même pour les séries multi-unités de temps déjà présentes en cache. Les composants de stratégie inconnus produisent une erreur explicite.
 - Découpage configurable dans l’interface, par défaut 60 % entraînement, 20 % validation et 20 % test. Les bornes dépendent du nombre de bougies et des minimums du moteur.
 - Réservation de la fin de l’historique avant la découverte. Coupure commune des séries multi-actifs et multi-unités de temps et limitation des lectures secondaires du SDK.
