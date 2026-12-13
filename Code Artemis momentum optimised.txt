@@ -1,0 +1,314 @@
+// © Snowshine
+//@version=5
+indicator("Artemis - momentum Lite 2027 -IA optimised", precision=1)
+
+// --- TIMEFRAMES LOGIC ---
+var LTF1 = timeframe.period == '1' or timeframe.period == '2' or timeframe.period == '3' or timeframe.period == '5' ? '1' : timeframe.period == '10' or timeframe.period == '15' ? '3' : timeframe.period == '30' ? '5' : timeframe.period == '45' ? '10' : timeframe.period == '60' or timeframe.period == '120' ? '15' : timeframe.period == '180' ? '30' : timeframe.period == '240' or timeframe.period == '360' ? '60' : timeframe.period == '480' ? '120' : timeframe.period == '720' or timeframe.period == 'D' or timeframe.period == '2D' or timeframe.period == '3D' ? '240' : 'D'
+var I = timeframe.multiplier
+var HTF1 = timeframe.isseconds ? I >= 30 ? '2' : '1' : timeframe.isintraday ? I >= 480 ? '2D' : I >= 240 ? 'D' : I >= 120 ? '480' : I >= 60 ? '240' : I >= 30 ? '120' : I >= 15 ? '60' : I >= 5 ? '30' : I == 3 ? '15' : I == 2 ? '10' : '5' : timeframe.isdaily ? 'W' : timeframe.isweekly ? 'M' : timeframe.ismonthly ? '3M' : '6M'
+var HTF2 = timeframe.isseconds ? I >= 30 ? '10' : '5' : timeframe.isintraday ? I >= 480 ? '2W' : I >= 240 ? 'W' : I >= 120 ? '2W' : I >= 60 ? 'W' : I >= 30 ? '2D' : I >= 15 ? '240' : I >= 5 ? '480' : I == 3 ? '240' : I == 2 ? '120' : '60' : timeframe.isdaily ? 'M' : timeframe.isweekly ? '3M' : '12M'
+
+// --- INPUTS ---
+Color_HTF = input(false, title='Show COLORS HTF sinewave ?')
+ShowOS_OB = input(true, title='Highlight Oversold/OverBought Momentum Level ?')
+Show_advanced_MODE = input(true, title='advanced mode ?')
+Show_Debug_Colors = input(false, title='Show Debug Colors ?')
+FunctionFilter = input.int(title='Mom/DVAM/Sinewave ? 0/1/2', defval=1, minval=0, maxval=2)
+len = input(10, title='sensi')
+
+// Volatility Inputs
+optVol = input.string("STD | Standard Deviation", "Volatility", ["ATR | Average True Range", "STD | Standard Deviation"], group = "Volatility Settings")
+lenVol = input.int(15, "Length", 1, group = "Volatility Settings")
+lengthSAR = input(40, title='Trailine Sensibility')
+method = input.string('2.Balanced', options=['1.Aggresive', '2.Balanced', '3.conservative'], title='Method Trail Lines')
+
+// Colors
+textColor = color.silver
+noneColor = color.new(color.white, 100)
+ColorLabels = color.new(color.silver, 85)
+ColorLabels_EXIT = color.new(color.silver, 79)
+
+// --- CONSTANTS & FUNCTIONS ---
+src = close
+domcycle = 20
+lowerBand = 4
+var float PI = 3.14159265358979
+var float SINE_ANGLE = (360.0 * PI / 180.0) / 5.0
+var float SINE_ALPHA1 = (1.0 - math.sin(SINE_ANGLE)) / math.cos(SINE_ANGLE)
+var float FILT_ANGLE = math.sqrt(2.0) * PI / lowerBand
+var float FILT_A1 = math.exp(-FILT_ANGLE)
+var float FILT_C2 = 2.0 * FILT_A1 * math.cos(FILT_ANGLE)
+var float FILT_C3 = -FILT_A1 * FILT_A1
+var float FILT_C1 = 1.0 - FILT_C2 - FILT_C3
+
+FunctionCRSI() =>
+    chg = ta.change(src)
+    pos = math.max(chg, 0.0)
+    neg = -math.min(chg, 0.0)
+    up = ta.rma(pos, len)
+    down = ta.rma(neg, len)
+    rsi = down == 0 ? 100.0 : up == 0 ? 0.0 : 20.0 - 900.0 / (1.0 + up / down)
+    up1 = ta.rma(pos, 4)
+    down1 = ta.rma(neg, 4)
+    rsi1 = down1 == 0 ? 100.0 : up1 == 0 ? 0.0 : 20.0 - 900.0 / (1.0 + up1 / down1)
+    ta.linreg(ta.ema(rsi1 - rsi, 14), 3, 0)
+
+Final_Mom_VAM() =>
+    lr = ta.linreg(src, len, 0)
+    m = lr - lr[len]
+    vol = optVol == "STD | Standard Deviation" ? ta.stdev(lr, lenVol) : ta.mom(ta.linreg(ta.sma(ta.tr, len), lenVol, 0), 15)
+    preMom = m / vol * 30.0
+    math.max(-100.0, math.min(100.0, preMom))
+
+Sinewave() =>
+    x = close
+    var float HP = 0.0
+    HP := 0.5 * (1.0 + SINE_ALPHA1) * (x - nz(x[1], x)) + SINE_ALPHA1 * nz(HP[1], 0.0)
+    var float filt = 0.0
+    filt := FILT_C1 * (HP + nz(HP[1])) * 0.5 + FILT_C2 * nz(filt[1]) + FILT_C3 * nz(filt[2])
+    f1 = nz(filt[1], 0.0)
+    f2 = nz(filt[2], 0.0)
+    wave = (filt + f1 + f2) / 3.0
+    pwr = (filt * filt + f1 * f1 + f2 * f2) / 3.0
+    100.0 * (wave / math.sqrt(pwr))
+
+FunctionChoice() =>
+    if FunctionFilter == 0
+        math.max(-100.0, math.min(100.0, FunctionCRSI()))
+    else if FunctionFilter == 1
+        Final_Mom_VAM()
+    else
+        Sinewave()
+
+// --- SECURITY CALLS (Only strictly needed data) ---
+W_RSI = request.security(syminfo.tickerid, "W", ta.rsi(close, 14))
+
+get_htf1_data() =>
+    _stoch = ta.stoch(close, high, low, 20)
+    _crsi = FunctionCRSI()
+    _sine = Sinewave()
+    [_st1, _] = ta.supertrend(2, 10)
+    _bb_basis = ta.sma(close, 20)
+    _bb_dev = ta.stdev(close, 20)
+    [_stoch, _crsi, _sine, _st1, _bb_basis, _bb_dev]
+
+[HTF_STOCH, HTFcrsi, HTFSinewave, supertrend, basis_BBHTF_Vanilla, dev_BBHTF_Vanilla] = request.security(syminfo.tickerid, HTF1, get_htf1_data())
+
+upper_bbHTF_Vanilla = basis_BBHTF_Vanilla + dev_BBHTF_Vanilla * 2.5
+lower_bbHTF_Vanilla = basis_BBHTF_Vanilla - dev_BBHTF_Vanilla * 2.5
+
+HTF2Sinewave = request.security(syminfo.tickerid, HTF2, Sinewave())
+
+LTF_crsi = request.security(syminfo.tickerid, LTF1, FunctionChoice())
+
+// --- SINGLE-PASS BASE CALCULATIONS (Computed ONCE per bar) ---
+crsi_val = FunctionCRSI()
+vam_val = Final_Mom_VAM()
+sine_val = Sinewave()
+func_val = FunctionFilter == 0 ? math.max(-100.0, math.min(100.0, crsi_val)) : FunctionFilter == 1 ? vam_val : sine_val
+rsi14 = ta.rsi(close, 14)
+rsi14_sma5 = ta.sma(rsi14, 5)
+lr10 = ta.linreg(close, 10, 0)
+
+// --- BASE PLOTS & TAGS ---
+plot_h0 = plot(0, color=noneColor)
+h1 = hline(20, color=noneColor)
+h2 = hline(80, color=noneColor)
+
+plotshape(FunctionFilter == 0 ? -20 : na, text='MOMENTUM FUNCTION', title='MOMENTUM TAG', color=color.new(color.purple, 98), textcolor=color.new(#290840, 80), size=size.auto, location=location.absolute, style=shape.labeldown, editable=false, offset=100, show_last=1)
+plotshape(FunctionFilter == 1 ? -20 : na, text='ALTERNATIVE MOMENTUM FUNCTION', title='MOMENTUM 2 TAG', color=color.new(#66CD85, 98), textcolor=color.new(#064017, 80), size=size.auto, location=location.absolute, style=shape.labeldown, editable=false, offset=100, show_last=1)
+plotshape(FunctionFilter == 2 ? -20 : na, text='SINEWAVE FUNCTION', title='SINEWAVE TAG', color=color.new(color.blue, 98), textcolor=color.new(#28529E, 80), size=size.auto, location=location.absolute, style=shape.labeldown, editable=false, offset=100, show_last=1)
+
+// MAMA Logic (Only executed if method == '1.Aggresive')
+mama(crsi) =>
+    fl = 0.25
+    sl = 0.0025
+    pi = 3.1415926
+    sp = (4.0 * crsi + 3.0 * crsi[1] + 2.0 * crsi[2] + crsi[3]) / 10.0
+    var float p = 0.0
+    var float i2 = 0.0
+    var float q2 = 0.0
+    p_mult = 0.075 * nz(p[1]) + 0.54
+    dt = (0.0962 * sp + 0.5769 * nz(sp[2]) - 0.5769 * nz(sp[4]) - 0.0962 * nz(sp[6])) * p_mult
+    q1 = (0.0962 * dt + 0.5769 * nz(dt[2]) - 0.5769 * nz(dt[4]) - 0.0962 * nz(dt[6])) * p_mult
+    i1 = nz(dt[3])
+    jI = (0.0962 * i1 + 0.5769 * nz(i1[2]) - 0.5769 * nz(i1[4]) - 0.0962 * nz(i1[6])) * p_mult
+    jq = (0.0962 * q1 + 0.5769 * nz(q1[2]) - 0.5769 * nz(q1[4]) - 0.0962 * nz(q1[6])) * p_mult
+    i2_ = i1 - jq
+    q2_ = q1 + jI
+    i2 := 0.2 * i2_ + 0.8 * nz(i2[1])
+    q2 := 0.2 * q2_ + 0.8 * nz(q2[1])
+    re_ = i2 * nz(i2[1]) + q2 * nz(q2[1])
+    im_ = i2 * nz(q2[1]) - q2 * nz(i2[1])
+    var float re = 0.0
+    var float im = 0.0
+    re := 0.2 * re_ + 0.8 * nz(re[1])
+    im := 0.2 * im_ + 0.8 * nz(im[1])
+    p1 = im != 0 and re != 0 ? 2.0 * pi / math.atan(im / re) : nz(p[1])
+    p1_prev = nz(p1[1])
+    p2 = math.min(1.5 * p1_prev, math.max(0.67 * p1_prev, p1))
+    p3 = math.max(6.0, math.min(50.0, p2))
+    p := 0.2 * p3 + 0.8 * nz(p3[1])
+    phase = 180.0 / pi * math.atan(q1 / i1)
+    dphase = math.max(1.0, nz(phase[1]) - phase)
+    alpha = math.max(sl, math.min(fl, fl / dphase))
+    var float m_val = 0.0
+    m_val := alpha * crsi + (1.0 - alpha) * nz(m_val[1])
+    m_val
+
+// --- TRAIL LINES LOGIC ---
+OB = 90
+OS = -90
+highSAR = ta.highest(func_val, 3)
+lowSAR = ta.lowest(func_val, 3)
+
+float v_val = na
+if method == '2.Balanced'
+    v_val := ta.stdev(func_val, lengthSAR)
+else if method == '3.conservative'
+    v_val := ta.ema(highSAR - lowSAR, 5)
+else
+    v_val := (ta.stdev(func_val, lengthSAR) + mama(func_val)) * 0.5
+
+sc = 2.0 / (lengthSAR + 2.0)
+var float UPTrailLines = na
+var float DownTrailLines = na
+UPTrailLines := math.max(nz(UPTrailLines[1], func_val), func_val) - sc * v_val
+DownTrailLines := math.min(nz(DownTrailLines[1], func_val), func_val) + sc * v_val
+
+ColorDisplayUPTraillines = func_val > UPTrailLines ? noneColor : color.new(textColor, 77)
+ColorDisplayDOWNTraillines = func_val < DownTrailLines ? noneColor : color.new(textColor, 77)
+
+UpLine = plot(UPTrailLines, color=color.new(ColorDisplayUPTraillines, 85), linewidth=1, offset=0, style=plot.style_circles, title='Up Trail Line')
+DownLine = plot(DownTrailLines, color=color.new(ColorDisplayDOWNTraillines, 85), linewidth=1, offset=0, style=plot.style_circles, title='Down Trail Line')
+UpLine_highlight = plot(UPTrailLines, color=ColorDisplayUPTraillines, linewidth=1, offset=0, style=plot.style_circles, title='Up Trail Line highlight', editable=false, show_last=15)
+DownLine_highlight = plot(DownTrailLines, color=ColorDisplayDOWNTraillines, linewidth=1, offset=0, style=plot.style_circles, title='Down Trail Line highlight', editable=false, show_last=15)
+
+// --- EXTREME LOGIC ---
+ExtremeMomUP = vam_val >= 60 and crsi_val >= 40 and crsi_val < 100
+ExtremeMomDWN = vam_val <= -60 and crsi_val <= -40 and crsi_val > -100
+
+HTF_ExtremeMomUP = crsi_val >= 100 or rsi14 >= 70
+HTF_ExtremeMomDWN = crsi_val <= -100 or rsi14 <= 30
+
+BOTH_Xtrem_UP = ExtremeMomUP and HTF_ExtremeMomUP
+BOTH_Xtrem_DOWN = ExtremeMomDWN and HTF_ExtremeMomDWN
+
+// --- PLOT DIV ---
+bull_div_base = HTF_ExtremeMomDWN and func_val < -20 and rsi14_sma5 < rsi14_sma5[1] and rsi14 < 30 and (open - low) > (close - open) and (high[1] - close[1]) > (open[1] - close[1])
+bear_div_base = HTF_ExtremeMomUP and func_val > 20 and rsi14_sma5 > rsi14_sma5[1] and rsi14 > 70 and (high - close) > (close - open) and (open[1] - low[1]) > (open[1] - close[1])
+
+BULL_DIV = bull_div_base and not bull_div_base[1] and not bull_div_base[2]
+BEAR_DIV = bear_div_base and not bear_div_base[1] and not bear_div_base[2]
+
+plotshape(BULL_DIV ? -50 : na, text='DIV ', title='BULL DIV PATTERN', color=noneColor, textcolor=color.new(#205AAD, 65), size=size.auto, location=location.absolute, style=shape.labelup)
+plotshape(BEAR_DIV ? 50 : na, text='DIV ', title=' BEAR DIV PATTERN', color=noneColor, textcolor=color.new(#931A1A, 65), size=size.auto, location=location.absolute, style=shape.labeldown)
+
+// --- PATTERNS & COLORS ---
+ColorHTFSinewave = HTFSinewave >= 75 and Color_HTF ? color.new(#C52424, 30) : HTFSinewave <= -75 and Color_HTF ? color.new(#32C26D, 30) : color.new(#535353, 13)
+
+PLOT_FunctionChoice = plot(func_val, 'Momentum Function', color=color.new(#969696, 30), linewidth=1)
+plot(HTFSinewave, 'HTF Sinewave', color=ColorHTFSinewave, linewidth=1)
+fill(plot_h0, PLOT_FunctionChoice, color=color.new(#a5a2af, 93))
+
+PreSqueeze = UPTrailLines - DownTrailLines
+MomLinesSqueeze = PreSqueeze < domcycle * 2.1 and PreSqueeze < PreSqueeze[1]
+fill(UpLine, DownLine, color=MomLinesSqueeze ? color.new(#645924, 77) : noneColor)
+
+// --- EXIT LOGIC ---
+Exit_to_Bull1 = rsi14[1] <= 25 and close > close[1] and HTFSinewave < -90 and (open[1] - low[1]) > (close[1] - open[1]) and crsi_val > crsi_val[1] and ta.lowest(low, 2) <= ta.lowest(low, 100) and vam_val > vam_val[1]
+Exit_to_Bear1 = rsi14[1] >= 75 and close < close[1] and HTFSinewave > 90 and (high[1] - close[1]) > (close[1] - open[1]) and crsi_val < crsi_val[1] and ta.highest(high, 2) >= ta.highest(high, 100) and vam_val < vam_val[1]
+
+// --- TP LOGIC ---
+sine_falling = sine_val < sine_val[1]
+sine_rising = sine_val > sine_val[1]
+func_rising = func_val > func_val[1]
+func_falling = func_val < func_val[1]
+
+TPtoBull1 = ta.crossunder(func_val, HTFcrsi) and ExtremeMomDWN and sine_falling
+TPtoBear1 = ta.crossover(func_val, HTFcrsi) and ExtremeMomUP and sine_rising
+TPtoBull2 = HTFSinewave < HTF2Sinewave and HTF2Sinewave > HTF2Sinewave[24] and HTFSinewave < HTFSinewave[7] and ta.crossunder(HTFSinewave, HTF2Sinewave) and ExtremeMomDWN
+TPtoBear2 = HTFSinewave > HTF2Sinewave and HTF2Sinewave < HTF2Sinewave[24] and HTFSinewave > HTFSinewave[7] and ta.crossover(HTFSinewave, HTF2Sinewave) and ExtremeMomUP
+TPtoBull3 = ExtremeMomDWN and HTF_STOCH < 20 and HTF_STOCH > HTF_STOCH[1]
+TPtoBear3 = ExtremeMomUP and HTF_STOCH > 80 and HTF_STOCH < HTF_STOCH[1]
+TPtoBull4 = ExtremeMomDWN and close[1] < lower_bbHTF_Vanilla[1] and close > lower_bbHTF_Vanilla and sine_falling
+TPtoBear4 = ExtremeMomUP and close[1] > upper_bbHTF_Vanilla[1] and close < upper_bbHTF_Vanilla and sine_rising
+TPtoBull5 = BOTH_Xtrem_DOWN and sine_falling and func_val < -140
+TPtoBear5 = BOTH_Xtrem_UP and sine_rising and func_val > 140
+TPtoBull6 = BOTH_Xtrem_DOWN and rsi14 < 25 and rsi14[1] > 25
+TPtoBear6 = BOTH_Xtrem_UP and rsi14 > 75 and rsi14[1] < 75
+TPtoBull7 = ExtremeMomDWN and rsi14[1] < 30 and rsi14 > 30 and sine_falling
+TPtoBear7 = ExtremeMomUP and rsi14[1] > 70 and rsi14 < 70 and sine_rising
+TPtoBull8 = ExtremeMomDWN[1] and func_rising and low[1] < supertrend and close > supertrend
+TPtoBear8 = ExtremeMomUP[1] and func_falling and high[1] > supertrend and close < supertrend
+TPtoBull9 = func_rising and sine_val < -80 and HTFSinewave < -80 and func_val < -50
+TPtoBear9 = func_falling and sine_val > 80 and HTFSinewave > 80 and func_val > 50
+
+ALL_TP_BULL = TPtoBull1 or TPtoBull2 or TPtoBull3 or TPtoBull4 or TPtoBull5 or TPtoBull6 or TPtoBull7 or TPtoBull8 or TPtoBull9
+ALL_TP_BEAR = TPtoBear1 or TPtoBear2 or TPtoBear3 or TPtoBear4 or TPtoBear5 or TPtoBear6 or TPtoBear7 or TPtoBear8 or TPtoBear9
+NO_TP = not (ALL_TP_BULL or ALL_TP_BEAR)
+
+EXIT_TO_BULL_FINAL = Exit_to_Bull1 and not Exit_to_Bull1[1] and not Exit_to_Bull1[2]
+EXIT_TO_BEAR_FINAL = Exit_to_Bear1 and not Exit_to_Bear1[1] and not Exit_to_Bear1[2]
+NO_EXIT_Pattern = not (EXIT_TO_BULL_FINAL or EXIT_TO_BEAR_FINAL)
+
+TP_to_BULL_FINAL = ALL_TP_BULL and NO_EXIT_Pattern and NO_TP[1]
+TP_to_BEAR_FINAL = ALL_TP_BEAR and NO_EXIT_Pattern and NO_TP[1]
+
+// TP Colors
+color_tp = color.new(#142058, 65)
+if Show_Debug_Colors
+    color_tp := (TPtoBull1 or TPtoBear1) ? color.new(#77E94B, 25) : (TPtoBull2 or TPtoBear2) ? color.new(#2F56DC, 35) : (TPtoBull3 or TPtoBear3) ? color.new(#DD7F00, 25) : (TPtoBull4 or TPtoBear4) ? color.new(#1FD9DC, 25) : (TPtoBear5 or TPtoBull5) ? color.new(color.red, 5) : (TPtoBear6 or TPtoBull6) ? color.new(#9051F3, 15) : (TPtoBear7 or TPtoBull7) ? color.new(#E49BEA, 25) : (TPtoBear8 or TPtoBull8) ? color.new(#36A026, 25) : (TPtoBear9 or TPtoBull9) ? color.new(#764506, 5) : color.new(#142058, 65)
+
+plotshape(EXIT_TO_BULL_FINAL ? -90 : na, text='EXIT', title='EXIT BULL 2 ', color=ColorLabels_EXIT, textcolor=color.new(#070F27, 35), size=size.auto, location=location.absolute, style=shape.labelup)
+plotshape(EXIT_TO_BEAR_FINAL ? 90 : na, text='EXIT', title='EXIT BEAR 2 ', color=ColorLabels_EXIT, textcolor=color.new(#270707, 35), size=size.auto, location=location.absolute, style=shape.labeldown)
+plotshape(TP_to_BULL_FINAL ? -74 : na, text='TP', title='BULL TP', color=ColorLabels, textcolor=color_tp, size=size.auto, location=location.absolute, style=shape.labelup)
+plotshape(TP_to_BEAR_FINAL ? 74 : na, text='TP', title='BEAR TP', color=ColorLabels, textcolor=color_tp, size=size.auto, location=location.absolute, style=shape.labeldown)
+
+// --- TRENDY PATTERNS LVL 2 ---
+TrendyBullPatternLvl2 = sine_val < -80 and HTFSinewave < -80 and ta.crossover(func_val, 0)
+TrendyBearPatternLvl2 = sine_val > 80 and HTFSinewave > 80 and ta.crossunder(func_val, 0)
+
+plotchar(TrendyBullPatternLvl2 and FunctionFilter != 2 ? -100 : na, char='·', title='Trendy Bull Dot Lvl 2', location=location.absolute, color=color.new(#93B6DF, 20), size=size.normal)
+plotchar(TrendyBearPatternLvl2 and FunctionFilter != 2 ? 100 : na, char='·', title='Trendy Bear Dot Lvl 2', location=location.absolute, color=color.new(#D5A5AD, 20), size=size.normal)
+
+// --- BULL / BEAR ---
+Bull1 = close > close[1] and close > open[1] and ta.barssince(func_val[1] >= UPTrailLines[1]) >= 30 and func_val >= UPTrailLines and lr10 > lr10[1] and rsi14[1] < 50 and rsi14 > 50
+Bear1 = close < close[1] and close < open[1] and ta.barssince(func_val[1] <= DownTrailLines[1]) >= 30 and func_val <= DownTrailLines and lr10 < lr10[1] and rsi14[1] > 50 and rsi14 < 50
+
+NO_BULL_BEAR_NEAR = not (Bull1[1] or Bear1[1])
+
+plotshape(Bull1 and NO_BULL_BEAR_NEAR ? -50 : na, text='BULL ', title='BULL', color=color.new(#F7F7F7, 75), textcolor=color.new(#206AAD, 79), size=size.auto, location=location.absolute, style=shape.labelup, offset=0)
+plotshape(Bear1 and NO_BULL_BEAR_NEAR ? 50 : na, text='BEAR ', title='BEAR', color=color.new(#F7F7F7, 75), textcolor=color.new(#9A1414, 75), size=size.auto, location=location.absolute, style=shape.labeldown, offset=0)
+
+// --- WEEKLY OS/OB ---
+plotshape(W_RSI < 30 ? -20 : na, text='OS RSI WEEKLY !', title='OS_RSI WEEKLY', textcolor=color.new(#5F87EA, 60), size=size.tiny, color=noneColor, location=location.absolute, offset=35, editable=true, show_last=1)
+plotshape(W_RSI > 70 ? -20 : na, text='OB RSI WEEKLY !', title='OB_RSI WEEKLY', textcolor=color.new(#D37171, 60), size=size.tiny, color=noneColor, location=location.absolute, offset=35, editable=true, show_last=1)
+
+// --- BACKGROUND ---
+color bg_color = noneColor
+if ShowOS_OB
+    if ExtremeMomUP and not (close <= upper_bbHTF_Vanilla and high >= upper_bbHTF_Vanilla)
+        bg_color := color.new(#E5AABA, 92)
+    else if ExtremeMomDWN and not (close >= lower_bbHTF_Vanilla and low <= lower_bbHTF_Vanilla)
+        bg_color := color.new(#7EAFEE, 92)
+    else if HTF_ExtremeMomUP and LTF_crsi > LTF_crsi[1] and crsi_val > 20
+        bg_color := color.new(#c79a96, 76)
+    else if HTF_ExtremeMomDWN and LTF_crsi < LTF_crsi[1] and crsi_val < -20
+        bg_color := color.new(#8aa6db, 76)
+
+bgcolor(color=bg_color, title='oversold/overbought')
+
+// --- LABELS ---
+plotshape(HTFcrsi < -75 and func_val < -75 and func_rising ? 75 : na, offset=35, title='MOMENTUM CYCLE BULL OK ', text='MOMENTUM CYCLE OK', color=noneColor, textcolor=color.new(#618DE4, 50), size=size.small, location=location.absolute, show_last=1, style=shape.labelup)
+plotshape(HTFcrsi > 75 and func_val > 75 and func_falling ? 75 : na, offset=35, title='MOMENTUM CYCLE BEAR OK', text='MOMENTUM CYCLE OK', color=noneColor, textcolor=color.new(#D68888, 50), size=size.small, location=location.absolute, show_last=1, style=shape.labelup)
+
+colorSinewave = sine_val < OS ? color.new(#618DE4, 25) : sine_val <= -80 and sine_val > OS ? color.new(#97B2C7, 25) : sine_val >= 80 and sine_val < OB ? color.new(#CF9F9F, 25) : sine_val > OB ? color.new(#D57A7A, 25) : noneColor
+
+plotshape(sine_val < -80 and HTFSinewave < -80 and sine_rising ? -90 : na, offset=350, title='SINEWAVE CYCLE Bull OK', text='SINEWAVE CYCLE OK', color=noneColor, textcolor=colorSinewave, size=size.small, location=location.absolute, show_last=1, style=shape.labeldown)
+plotshape(sine_val > 80 and HTFSinewave > 80 and sine_falling ? -90 : na, offset=35, title='SINEWAVE CYCLE Bear OK', text='SINEWAVE CYCLE OK', color=noneColor, textcolor=colorSinewave, size=size.small, location=location.absolute, show_last=1, style=shape.labeldown)
+
+// --- ALERTS ---
+alertcondition(TP_to_BULL_FINAL or TP_to_BEAR_FINAL or EXIT_TO_BULL_FINAL or EXIT_TO_BEAR_FINAL or BULL_DIV or BEAR_DIV or Bull1 or Bear1, title='Anything', message='Anything')
+alertcondition(TP_to_BULL_FINAL or TP_to_BEAR_FINAL, title='TP', message='TP')
+alertcondition(Exit_to_Bull1 or Exit_to_Bear1, title='EXITs', message='EXITs')

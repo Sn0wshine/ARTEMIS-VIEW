@@ -1,0 +1,56 @@
+[
+  {
+    "symbol": "INDEX:CRYPTO_MAJOR",
+    "display_name": "CRYPTO MAJOR (Index)",
+    "base": 100.0,
+    "components": [
+      {
+        "symbol": "BTC/USDT",
+        "provider": "binance",
+        "weight": 0.55
+      },
+      {
+        "symbol": "ETH/USDT",
+        "provider": "binance",
+        "weight": 0.3
+      },
+      {
+        "symbol": "SOL/USDT",
+        "provider": "binance",
+        "weight": 0.15
+      }
+    ]
+  },
+  {
+    "symbol": "INDEX:ALT_BASKET",
+    "display_name": "ALT BASKET (Index)",
+    "base": 100.0,
+    "components": [
+      {
+        "symbol": "ETH/USDT",
+        "provider": "binance",
+        "weight": 0.3
+      },
+      {
+        "symbol": "SOL/USDT",
+        "provider": "binance",
+        "weight": 0.25
+      },
+      {
+        "symbol": "ATOM/USDT",
+        "provider": "binance",
+        "weight": 0.2
+      },
+      {
+        "symbol": "NEXO/USDT",
+        "provider": "binance",
+        "weight": 0.15
+      },
+      {
+        "symbol": "OSMO/USDT",
+        "provider": "binance",
+        "weight": 0.1
+      }
+    ]
+  }
+]

@@ -1,0 +1,24 @@
+# Dependencies & virtualenvs
+backend/.venv/
+.venv/
+frontend/node_modules/
+node_modules/
+
+# Build & caches
+frontend/dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Local SQLite database & runtime data
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite*
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+.env
