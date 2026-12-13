@@ -42,6 +42,17 @@ TIMEFRAME_SECONDS: dict[str, int] = {
     "12M": 31104000,
 }
 
+
+def candle_close_times(times: pd.Series, timeframe: str) -> pd.Series:
+    """Return UTC close timestamps, using calendar months for monthly candles."""
+    tf = normalize_timeframe(timeframe)
+    timestamps = pd.Series(times, copy=False).astype("int64")
+    if tf.endswith("M"):
+        months = int(tf[:-1])
+        dates = pd.to_datetime(timestamps, unit="s", utc=True)
+        return (dates + pd.DateOffset(months=months)).dt.as_unit("ns").astype("int64") // 1_000_000_000
+    return timestamps + TIMEFRAME_SECONDS[tf]
+
 # Pine Script timeframe string -> canonical timeframe
 PINE_TF_TO_CANONICAL: dict[str, str] = {
     "1": "1m",

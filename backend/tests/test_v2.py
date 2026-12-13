@@ -23,10 +23,60 @@ def test_open_is_causal():
     assert qty() == before
 
 
+def test_monthly_close_uses_calendar_month():
+    from app.market_data import candle_close_times
+    timestamps = pd.Series(pd.to_datetime(["2024-01-01", "2024-02-01"], utc=True).as_unit("s").astype("int64"))
+    expected = pd.Series(pd.to_datetime(["2024-02-01", "2024-03-01"], utc=True).as_unit("s").astype("int64"))
+    pd.testing.assert_series_equal(candle_close_times(timestamps, "1M"), expected)
+
+
+def test_cached_higher_timeframe_obeys_cutoff():
+    from app.script_sdk import ScriptContext, cutoff
+    frame = bars(20)
+    frame["time"] = frame.time.iloc[0] + frame.index * 14400
+    ctx = ScriptContext(df=bars(80), symbol="TEST", provider="auto", timeframe="1h", inputs={}, mtf_cache={"4h":frame})
+    limit = int(frame.time.iloc[5])
+    token = cutoff.set(limit)
+    try:
+        assert len(ctx._get_tf_df("4h")) == 5
+    finally:
+        cutoff.reset(token)
+    assert len(ctx._get_tf_df("4h")) == 20
+
+
 def test_fee_once():
     df = bars()
     r = run_backtest(df, {"long_entry":df.index==18},BacktestConfig(slippage_pct=0))
     assert r["metrics"]["net_profit"] == r["trades"][0]["pnl"]
+
+
+@pytest.mark.parametrize("side", ["long_entry", "short_entry"])
+def test_reference_fill_with_slippage(side):
+    df = bars(3)
+    df.loc[1, ["open", "high", "low", "close"]] = [110, 110, 110, 110]
+    df.loc[2, ["open", "high", "low", "close"]] = [110, 110, 110, 110]
+    # Entry 101 or 99 with 1% slippage, then mark the position at 110.
+    result = run_backtest(df, {side: df.index == 0},
+        BacktestConfig(initial_capital=1000, position_size_mode="fixed", position_size_value=100,
+                       fee_pct=0, slippage_pct=1), liquidate=False)
+    entry = 101 if side == "long_entry" else 99
+    quantity = 100 / entry
+    equity = 1000 + (110 - entry) * quantity * (1 if side == "long_entry" else -1)
+    assert result["metrics"]["final_equity"] == pytest.approx(round(equity, 2))
+
+
+@pytest.mark.parametrize("problem", ["unordered", "bad_low", "nonfinite", "signal_length", "bad_fee"])
+def test_invalid_backtest_data_rejected(problem):
+    frame = bars(4)
+    signals = {"long_entry": [False] * 4}
+    cfg = BacktestConfig()
+    if problem == "unordered": frame.loc[2, "time"] = frame.loc[1, "time"]
+    if problem == "bad_low": frame.loc[1, "low"] = 101
+    if problem == "nonfinite": frame.loc[1, "close"] = float("nan")
+    if problem == "signal_length": signals["long_entry"] = [False]
+    if problem == "bad_fee": cfg.fee_pct = -1
+    with pytest.raises(ValueError):
+        run_backtest(frame, signals, cfg)
 
 
 @pytest.mark.parametrize("side,opening,high,low", [(1, 120, 122, 85), (-1, 80, 115, 78)])
@@ -40,9 +90,53 @@ def test_take_profit_gap_precedes_later_intrabar_stop(side, opening, high, low):
     assert result["trades"][0]["exit_price"] == opening
 
 
+@pytest.mark.parametrize("fill_on", ["close", "next_open"])
+def test_reversal_closes_then_opens_opposite_position(fill_on):
+    frame = bars(6)
+    result = run_backtest(frame, {"long_entry": frame.index == 0, "short_entry": frame.index == 2},
+        BacktestConfig(fill_on=fill_on, fee_pct=0, slippage_pct=0))
+    assert [t["side"] for t in result["trades"]] == ["LONG", "SHORT"]
+    assert result["trades"][0]["exit_reason"] == "REV"
+    assert result["trades"][0]["exit_time"] == result["trades"][1]["entry_time"]
+    assert result["metrics"]["final_equity"] == 10000
+
+
+@pytest.mark.parametrize("side,opening,high,low", [(1, 80, 120, 79), (-1, 120, 121, 80)])
+def test_gap_stop_is_filled_at_open_before_later_take_profit(side, opening, high, low):
+    frame = bars(4)
+    frame.loc[2, ["open", "high", "low", "close"]] = [opening, high, low, opening]
+    result = run_backtest(frame, {"long_entry" if side == 1 else "short_entry": frame.index == 0},
+        BacktestConfig(fee_pct=0, slippage_pct=0, stop_loss_pct=10, take_profit_pct=10))
+    assert result["trades"][0]["exit_reason"] == "SL"
+    assert result["trades"][0]["exit_price"] == opening
+
+
 def test_bootstrap():
     r = run_monte_carlo([{"pnl_pct":p} for p in (10,-5,4,-3)])
     assert r["p5_return_pct"] < r["p95_return_pct"]
+
+
+def test_monte_carlo_one_trade_matches_known_account_return():
+    result = run_monte_carlo([{"pnl_pct": 10, "account_return_pct": 2}], initial_capital=10000)
+    assert result["median_return_pct"] == 2
+    assert result["p5_return_pct"] == 2
+    assert result["p95_max_dd_pct"] == 0
+    assert result["prob_profit_pct"] == 100
+
+
+def test_sharpe_uses_observed_hourly_interval():
+    import math
+    import numpy as np
+    frame = bars(5)
+    frame["close"] = [100, 101, 100, 102, 102]
+    frame["high"] = frame[["open", "close"]].max(axis=1) + 1
+    frame["low"] = frame[["open", "close"]].min(axis=1) - 1
+    result = run_backtest(frame, {"long_entry": frame.index == 0},
+        BacktestConfig(fee_pct=0, slippage_pct=0), liquidate=False)
+    equity = np.array([row["equity"] for row in result["equity_curve"]])
+    returns = np.diff(equity) / equity[:-1]
+    expected = round(float(returns.mean() / returns.std()) * math.sqrt(365.2425 * 24), 2)
+    assert result["metrics"]["sharpe_ratio"] == expected
 
 
 def test_reserved_period(monkeypatch, tmp_path):
@@ -57,6 +151,7 @@ def test_reserved_period(monkeypatch, tmp_path):
     monkeypatch.setattr(lab,"_select_wizard",select)
     for i in range(2):
         df.loc[80:,"close"] += 1
+        df.loc[80:,"high"] = df.loc[80:,"close"]
         report = lab.run_auto_wizard({"1h":df},"TEST","1h",BacktestConfig())
         assert ("réutilisée" in report["final_test"]["status"]) == bool(i)
 
@@ -112,3 +207,137 @@ def test_wizard_end_to_end(monkeypatch,tmp_path):
         locked_filter="none",locked_exit="rsi_70",locked_htf_filter="htf_none")
     assert r["podium"] and r["final_test"]["metrics"]
     assert r["monte_carlo"] == r["podium"][0]["mc"]
+
+
+@pytest.mark.parametrize("mode", ["long_only", "short_only", "both"])
+def test_exported_wizard_matches_selected_metrics(mode, monkeypatch, tmp_path):
+    from app import db
+    from app.script_sdk import ScriptContext, resolve_inputs
+    from test_engine import _make_synthetic_df
+    connect = db.get_db
+    monkeypatch.setattr(db, "get_db", lambda: connect(tmp_path / "wizard.db"))
+    df = _make_synthetic_df(1200)
+    cfg = BacktestConfig(fee_pct=.12, slippage_pct=.04, position_size_value=50)
+    result = lab.run_auto_wizard({"1h": df}, "TEST", "1h", cfg, mode=mode,
+        min_trades=1, min_oos_sharpe=-100, min_oos_pf=0, locked_entry="ema_9_21",
+        locked_filter="none", locked_exit="rsi_70", locked_htf_filter="htf_none")
+    assert result["podium"]
+    c = result["podium"][0]
+    _, code = lab.build_discovered_strategy_code(c["entry_id"], c["filter_id"], c["exit_id"],
+        filter2_id=c["filter2_id"], mode=mode, htf_tf=c["htf_tf"], htf_filter_id=c["htf_filter_id"])
+    ns = {}
+    exec(compile(code, "<test>", "exec"), ns)
+    selection = df.iloc[:960].reset_index(drop=True)
+    ctx = ScriptContext(selection, "TEST", "auto", "1h", resolve_inputs(ns["INPUTS"], {}))
+    from dataclasses import replace
+    selected_cfg = replace(cfg, allow_short=mode != "long_only", atr_sl_mult=c["atr_sl_mult"],
+        atr_tp_mult=c["atr_tp_mult"], trailing_stop_pct=c["trailing_stop_pct"])
+    expected = run_backtest(selection, ns["generate_signals"](ctx), selected_cfg)["metrics"]
+    assert expected == c["metrics"]
+
+
+def test_unknown_discovered_components_fail_closed():
+    with pytest.raises(ValueError):
+        lab.build_discovered_strategy_code("unknown", "none", "rsi_70")
+
+
+def test_export_preserves_risk_and_does_not_overwrite_other_risk_profiles(tmp_path):
+    import importlib.util
+    from app.script_loader import LoadedScript
+    risk = {"atr_sl_mult": 2.0, "atr_tp_mult": 4.0, "trailing_stop_pct": None}
+    first, code = lab.build_discovered_strategy_code("ema_9_21", "none", "rsi_70", mode="short_only", risk=risk)
+    second, _ = lab.build_discovered_strategy_code("ema_9_21", "none", "rsi_70", mode="short_only",
+                                                   risk={**risk, "atr_sl_mult": 2.5})
+    assert first != second
+    path = tmp_path / (first + ".py")
+    path.write_text(code, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("exported_strategy", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    metadata = LoadedScript(path, "strategy", module).to_metadata()
+    assert metadata["backtest_defaults"] == risk
+    assert metadata["backtest_mode"] == "short_only"
+
+
+def test_optimizer_receives_risk_configuration(monkeypatch):
+    from app import main
+    from types import SimpleNamespace
+    monkeypatch.setattr(main.registry, "get_strategy", lambda _: SimpleNamespace())
+    monkeypatch.setattr(main, "load_candles", lambda *a, **k: bars(30).to_dict("records"))
+    captured = {}
+    def fake_search(**kwargs):
+        captured.update(kwargs)
+        return {"results": []}
+    monkeypatch.setattr(main, "run_grid_search", fake_search)
+    request = main.OptimizeRequest(strategy_id="test", symbol="TEST", provider="yahoo",
+        trailing_stop_pct=7, atr_sl_mult=2, atr_tp_mult=4, risk_per_trade_pct=1)
+    main.lab_optimize_endpoint(request)
+    cfg = captured["cfg"]
+    assert (cfg.trailing_stop_pct, cfg.atr_sl_mult, cfg.atr_tp_mult, cfg.risk_per_trade_pct) == (7, 2, 4, 1)
+
+
+def test_real_wizard_selection_ignores_changed_final_period(monkeypatch, tmp_path):
+    from app import db
+    from test_engine import _make_synthetic_df
+    connect = db.get_db
+    monkeypatch.setattr(db, "get_db", lambda: connect(tmp_path / "wizard.db"))
+    df = _make_synthetic_df(1200)
+    later = df.copy()
+    later.loc[960:, ["open", "high", "low", "close"]] *= 3
+    opts = dict(min_trades=1, min_oos_sharpe=-100, min_oos_pf=0,
+                locked_entry="ema_9_21", locked_filter="none", locked_exit="rsi_70",
+                locked_htf_filter="htf_none")
+    first = lab.run_auto_wizard({"1h": df}, "TEST", "1h", BacktestConfig(), **opts)
+    second = lab.run_auto_wizard({"1h": later}, "TEST", "1h", BacktestConfig(), **opts)
+    assert first["podium"] and first["podium"] == second["podium"]
+    assert "réutilisée" in second["final_test"]["status"]
+
+
+@pytest.mark.parametrize("mode", ["long_only", "short_only", "both"])
+def test_wizard_htf_export_matches_selected_candidate(mode, monkeypatch, tmp_path):
+    from app import db
+    from app.script_sdk import ScriptContext, resolve_inputs
+    from test_engine import _make_synthetic_df
+    from dataclasses import replace
+    connect = db.get_db
+    monkeypatch.setattr(db, "get_db", lambda: connect(tmp_path / "wizard.db"))
+    df = _make_synthetic_df(1600)
+    htf = lab._resample_df_to_htf(df, "4h")
+    cfg = BacktestConfig(fee_pct=.12, slippage_pct=.04, position_size_value=50)
+    result = lab.run_auto_wizard({"1h": df, "4h": htf}, "TEST", "1h", cfg, mode=mode,
+        htf_tf="4h", locked_htf_filter="htf_ema50", min_trades=1, min_oos_sharpe=-100,
+        min_oos_pf=0, locked_entry="ema_9_21", locked_filter="none", locked_exit="rsi_70")
+    assert result["podium"]
+    c = result["podium"][0]
+    assert c["htf_filter_id"] == "htf_ema50"
+    _, code = lab.build_discovered_strategy_code(c["entry_id"], c["filter_id"], c["exit_id"],
+        filter2_id=c["filter2_id"], mode=mode, htf_tf=c["htf_tf"], htf_filter_id=c["htf_filter_id"])
+    ns = {}
+    exec(compile(code, "<test>", "exec"), ns)
+    selection = df.iloc[:1280].reset_index(drop=True)
+    from app.market_data import candle_close_times
+    htf_selected = htf[candle_close_times(htf.time, "4h") <= df.time.iloc[1280]].reset_index(drop=True)
+    ctx = ScriptContext(selection, "TEST", "auto", "1h", resolve_inputs(ns["INPUTS"], {}), mtf_cache={"4h": htf_selected})
+    selected_cfg = replace(cfg, allow_short=mode != "long_only", atr_sl_mult=c["atr_sl_mult"],
+        atr_tp_mult=c["atr_tp_mult"], trailing_stop_pct=c["trailing_stop_pct"])
+    assert run_backtest(selection, ns["generate_signals"](ctx), selected_cfg)["metrics"] == c["metrics"]
+
+
+def test_wizard_htf_final_data_cannot_change_selection(monkeypatch, tmp_path):
+    from app import db
+    from test_engine import _make_synthetic_df
+    from app.market_data import candle_close_times
+    connect = db.get_db
+    monkeypatch.setattr(db, "get_db", lambda: connect(tmp_path / "wizard.db"))
+    base = _make_synthetic_df(1600)
+    htf = lab._resample_df_to_htf(base, "4h")
+    cutoff_time = int(base.time.iloc[1280])
+    revised = htf.copy()
+    revised.loc[candle_close_times(revised.time, "4h") > cutoff_time,
+                ["open", "high", "low", "close"]] *= 3
+    opts = dict(htf_tf="4h", locked_htf_filter="htf_ema50", min_trades=1,
+                min_oos_sharpe=-100, min_oos_pf=0, locked_entry="ema_9_21",
+                locked_filter="none", locked_exit="rsi_70")
+    first = lab.run_auto_wizard({"1h": base, "4h": htf}, "TEST", "1h", BacktestConfig(), **opts)
+    second = lab.run_auto_wizard({"1h": base, "4h": revised}, "TEST", "1h", BacktestConfig(), **opts)
+    assert first["podium"] and first["podium"] == second["podium"]

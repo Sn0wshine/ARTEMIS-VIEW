@@ -254,6 +254,10 @@ export const api = {
     allow_short: boolean;
     stop_loss_pct: number | null;
     take_profit_pct: number | null;
+    trailing_stop_pct?: number | null;
+    atr_sl_mult?: number | null;
+    atr_tp_mult?: number | null;
+    risk_per_trade_pct?: number | null;
     train_pct: number;
     rank_by: string;
     max_combos?: number;
@@ -327,6 +331,9 @@ export const api = {
     profile?: string | null;
     htf_tf?: string | null;
     htf_filter_id?: string | null;
+    filter2_id?: string | null;
+    mode?: 'long_only' | 'short_only' | 'both';
+    risk?: Record<string, number | null>;
   }) {
     return jsonFetch<{ ok: boolean; file: string; strategy_id: string; strategies: ScriptMeta[] }>(
       '/api/lab/discover/export',

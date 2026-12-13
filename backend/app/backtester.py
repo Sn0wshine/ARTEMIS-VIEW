@@ -46,11 +46,28 @@ def run_backtest(
     lows = df["low"].to_numpy(dtype="float64")
     closes = df["close"].to_numpy(dtype="float64")
 
+    if not math.isfinite(cfg.initial_capital) or cfg.initial_capital <= 0:
+        raise ValueError("Le capital initial doit être positif et fini")
+    if cfg.fill_on not in ("close", "next_open"):
+        raise ValueError("Mode d'exécution inconnu")
+    if cfg.position_size_mode not in ("percent", "fixed") or not math.isfinite(cfg.position_size_value) or cfg.position_size_value <= 0:
+        raise ValueError("La taille de position doit être positive et finie")
+    if any(not math.isfinite(x) or x < 0 or x >= 100 for x in (cfg.fee_pct, cfg.slippage_pct)):
+        raise ValueError("Les frais et le glissement doivent être compris entre 0 et 100 % exclus")
+    if np.any(np.diff(times) <= 0):
+        raise ValueError("Les bougies doivent être strictement ordonnées sans doublon")
+    if (not all(np.isfinite(v).all() for v in (opens, highs, lows, closes))
+            or np.any(lows <= 0) or np.any(highs < np.maximum(opens, closes))
+            or np.any(lows > np.minimum(opens, closes))):
+        raise ValueError("Bougies OHLC invalides")
+
     def _bool_arr(key: str) -> np.ndarray:
         s = signals.get(key)
         if s is None:
             return np.zeros(n, dtype=bool)
-        return pd.Series(s, index=df.index).fillna(False).to_numpy(dtype=bool)
+        if len(s) != n:
+            raise ValueError(f"Le signal {key} doit avoir une valeur par bougie")
+        return pd.Series(np.asarray(s)).fillna(False).to_numpy(dtype=bool)
 
     long_entry = _bool_arr("long_entry")
     short_entry = _bool_arr("short_entry")

@@ -15,6 +15,7 @@ import pandas as pd
 from .market_data import (
     CANONICAL_TO_PINE_TF,
     TIMEFRAME_SECONDS,
+    candle_close_times,
     market_data,
     normalize_timeframe,
 )
@@ -148,7 +149,10 @@ class ScriptContext:
         if norm_tf == self.timeframe:
             return self.df
         if norm_tf in self._mtf_cache:
-            return self._mtf_cache[norm_tf]
+            cached = self._mtf_cache[norm_tf]
+            if cutoff.get() is not None:
+                return cached[candle_close_times(cached.time, norm_tf) <= cutoff.get()].reset_index(drop=True)
+            return cached
         try:
             tf_df = market_data.get_dataframe(
                 self.symbol,
@@ -168,7 +172,7 @@ class ScriptContext:
         except Exception:
             tf_df = pd.DataFrame(columns=["time", "open", "high", "low", "close", "volume"])
         if cutoff.get() is not None:
-            tf_df = tf_df[tf_df.time + TIMEFRAME_SECONDS[norm_tf] <= cutoff.get()].reset_index(drop=True)
+            tf_df = tf_df[candle_close_times(tf_df.time, norm_tf) <= cutoff.get()].reset_index(drop=True)
         self._mtf_cache[norm_tf] = tf_df
         return tf_df
 
@@ -191,12 +195,9 @@ class ScriptContext:
         is_tuple = isinstance(raw_result, tuple)
         series_list: list[pd.Series] = list(raw_result) if is_tuple else [raw_result]
 
-        base_tf_sec = TIMEFRAME_SECONDS.get(self.timeframe, 3600)
-        sec_tf_sec = TIMEFRAME_SECONDS.get(norm_tf, 3600)
-
         # Compute close timestamps for zero-lookahead alignment
-        base_close_ts = self.df["time"].astype("int64") + base_tf_sec
-        sec_close_ts = sec_df["time"].astype("int64") + sec_tf_sec
+        base_close_ts = candle_close_times(self.df["time"], self.timeframe)
+        sec_close_ts = candle_close_times(sec_df["time"], norm_tf)
 
         right = pd.DataFrame({"_close_ts": sec_close_ts})
         for idx, s in enumerate(series_list):

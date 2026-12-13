@@ -242,6 +242,10 @@ class OptimizeRequest(BaseModel):
     allow_short: bool = True
     stop_loss_pct: float | None = None
     take_profit_pct: float | None = None
+    trailing_stop_pct: float | None = None
+    atr_sl_mult: float | None = None
+    atr_tp_mult: float | None = None
+    risk_per_trade_pct: float | None = None
     train_pct: int = 70
     rank_by: str = "sharpe_ratio"
     max_combos: int = 60
@@ -289,6 +293,9 @@ class DiscoverExportRequest(BaseModel):
     profile: str | None = None
     htf_tf: str | None = None
     htf_filter_id: str | None = None
+    filter2_id: str | None = None
+    mode: str = "long_only"
+    risk: dict[str, float | None] | None = None
 
 
 class MultiTfRequest(BaseModel):
@@ -684,10 +691,10 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
     df = candles_to_df(candles)
     if payload.forward_start:
         import hashlib
-        from .market_data import TIMEFRAME_SECONDS
+        from .market_data import candle_close_times
         if payload.save_run or hashlib.sha256(script.path.read_bytes()).hexdigest() != payload.script_digest:
             raise HTTPException(409, "Version de stratégie différente")
-        df = df[df.time + TIMEFRAME_SECONDS[payload.timeframe] <= clock.time()].reset_index(drop=True)
+        df = df[candle_close_times(df.time, payload.timeframe) <= clock.time()].reset_index(drop=True)
         if df.empty or df.time.iloc[-1] < payload.forward_start:
             return {"waiting": True}
     resolved = resolve_inputs(script.inputs, payload.inputs)
@@ -800,6 +807,10 @@ def lab_optimize_endpoint(payload: OptimizeRequest):
         allow_short=payload.allow_short,
         stop_loss_pct=payload.stop_loss_pct,
         take_profit_pct=payload.take_profit_pct,
+        trailing_stop_pct=payload.trailing_stop_pct,
+        atr_sl_mult=payload.atr_sl_mult,
+        atr_tp_mult=payload.atr_tp_mult,
+        risk_per_trade_pct=payload.risk_per_trade_pct,
     )
     try:
         return run_grid_search(
@@ -921,6 +932,7 @@ def lab_wizard_start_endpoint(payload: DiscoverRequest):
         min_oos_pf=payload.min_oos_pf,
         max_dd_pct=payload.max_dd_pct,
         mode=payload.mode,
+        risk=payload.risk,
         locked_entry=payload.locked_entry,
         locked_filter=payload.locked_filter,
         locked_exit=payload.locked_exit,
@@ -989,6 +1001,8 @@ def lab_discover_export_endpoint(payload: DiscoverExportRequest):
         profile=payload.profile,
         htf_tf=payload.htf_tf,
         htf_filter_id=payload.htf_filter_id,
+        filter2_id=payload.filter2_id,
+        mode=payload.mode,
     )
     path = save_generated_strategy(strat_id, code)
     registry.reload_all()

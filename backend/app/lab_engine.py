@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import itertools
+from dataclasses import replace
 import json
 import logging
 import os
@@ -189,12 +190,11 @@ def _align_htf_bool_zero_lookahead(
     """Align a boolean HTF series onto base_df using strictly CLOSED HTF bars (zero lookahead)."""
     if htf_df.empty or base_df.empty:
         return pd.Series(True, index=base_df.index, dtype=bool)
-    base_sec = TIMEFRAME_SECONDS.get(normalize_timeframe(base_tf), 3600)
-    htf_sec = TIMEFRAME_SECONDS.get(normalize_timeframe(htf_tf), 86400)
-    left = pd.DataFrame({"_close_ts": base_df["time"].astype("int64") + base_sec})
+    from .market_data import candle_close_times
+    left = pd.DataFrame({"_close_ts": candle_close_times(base_df["time"], base_tf)})
     right = pd.DataFrame(
         {
-            "_close_ts": htf_df["time"].astype("int64") + htf_sec,
+            "_close_ts": candle_close_times(htf_df["time"], htf_tf),
             "_val": pd.Series(htf_bool).fillna(False).astype("float64").to_numpy(),
         }
     ).sort_values("_close_ts").reset_index(drop=True)
@@ -794,11 +794,23 @@ def build_discovered_strategy_code(
     profile: str | None = None,
     htf_tf: str | None = None,
     htf_filter_id: str | None = None,
+    filter2_id: str | None = None,
+    mode: str = "long_only",
+    risk: dict[str, float | None] | None = None,
 ) -> tuple[str, str]:
     """Generate a clean standalone Python strategy file for a discovered permutation."""
     use_htf = bool(htf_tf and htf_filter_id and htf_filter_id not in ("none", "htf_none", "off", "auto"))
     htf_suffix = f"_{htf_tf}_{htf_filter_id}" if use_htf else ""
-    strat_id = f"auto_{entry_id}_{filter_id}_{exit_id}{htf_suffix}"
+    if mode not in ("long_only", "short_only", "both"):
+        raise ValueError(f"Mode inconnu : {mode}")
+    if filter2_id not in (None, "none", "chop52", "adx20", "er25", "rsi50"):
+        raise ValueError(f"Second filtre inconnu : {filter2_id}")
+    extra_suffix = (f"_{filter2_id}" if filter2_id and filter2_id != "none" else "")
+    extra_suffix += f"_{mode}" if mode != "long_only" else ""
+    if risk:
+        import hashlib
+        extra_suffix += "_r" + hashlib.sha256(json.dumps(risk, sort_keys=True).encode()).hexdigest()[:10]
+    strat_id = f"auto_{entry_id}_{filter_id}_{exit_id}{htf_suffix}{extra_suffix}"
     entry_map = {
         "ema_9_21": "ta.crossover(ta.ema(ctx.close, 9), ta.ema(ctx.close, 21))",
         "ema_12_26": "ta.crossover(ta.ema(ctx.close, 12), ta.ema(ctx.close, 26))",
@@ -819,6 +831,8 @@ def build_discovered_strategy_code(
         "roc_mom": "ta.roc(ctx.close, 12) > 5.0",
         "vol_break": "(ctx.close > ta.highest(ctx.high, 20).shift(1)) & (ctx.volume > ta.sma(ctx.volume, 20) * 1.5)",
         "obv_break": "((ctx.close.diff().fillna(0.0).apply(lambda v: 1.0 if v > 0 else (-1.0 if v < 0 else 0.0)) * ctx.volume).cumsum()) > ta.highest((ctx.close.diff().fillna(0.0).apply(lambda v: 1.0 if v > 0 else (-1.0 if v < 0 else 0.0)) * ctx.volume).cumsum(), 20).shift(1)",
+        "art_bull": "_artemis_signal(ctx, 'bull_final')",
+        "art_div": "_artemis_signal(ctx, 'bull_div')",
     }
     filter_map = {
         "none": "pd.Series(True, index=ctx.df.index)",
@@ -878,7 +892,9 @@ def build_discovered_strategy_code(
         inputs_lines.append('    Input("bb_mult", "BB Mult", "float", 2.0, min=1.0, max=4.0, step=0.25),')
         entry_expr = 'ctx.close < ta.bbands(ctx.close, int(ctx.inputs["bb_len"]), float(ctx.inputs["bb_mult"]))[2]'
     else:
-        entry_expr = entry_map.get(entry_id, "pd.Series(False, index=ctx.df.index)")
+        if entry_id not in entry_map:
+            raise ValueError(f"Entrée inconnue : {entry_id}")
+        entry_expr = entry_map[entry_id]
 
     if filter_id == "sma200":
         inputs_lines.append('    Input("trend_len", "Trend SMA Length", "int", 200, min=50, max=400),')
@@ -897,7 +913,9 @@ def build_discovered_strategy_code(
         inputs_lines.append('    Input("er_min", "ER Min", "float", 0.25, min=0.05, max=0.8, step=0.05),')
         filter_expr = 'ta.efficiency_ratio(ctx.close, 20) > float(ctx.inputs["er_min"])'
     else:
-        filter_expr = filter_map.get(filter_id, "pd.Series(True, index=ctx.df.index)")
+        if filter_id not in filter_map:
+            raise ValueError(f"Filtre inconnu : {filter_id}")
+        filter_expr = filter_map[filter_id]
 
     if exit_id in ("ema_9_21_x", "ema_20_50_x"):
         ef, es = (9, 21) if exit_id == "ema_9_21_x" else (20, 50)
@@ -905,33 +923,18 @@ def build_discovered_strategy_code(
         inputs_lines.append(f'    Input("exit_slow", "Exit Slow EMA", "int", {es}, min=5, max=200),')
         exit_expr = 'ta.crossunder(ta.ema(ctx.close, int(ctx.inputs["exit_fast"])), ta.ema(ctx.close, int(ctx.inputs["exit_slow"])))'
     else:
-        exit_expr = exit_map.get(exit_id, "pd.Series(False, index=ctx.df.index)")
+        if exit_id not in exit_map:
+            raise ValueError(f"Sortie inconnue : {exit_id}")
+        exit_expr = exit_map[exit_id]
     inputs_block = "[\n" + "\n".join(inputs_lines) + "\n]" if inputs_lines else "[]"
 
     profile_line = f'PROFILE = "{profile}"\n' if profile else ""
     htf_name_tag = f" [HTF {htf_tf}:{htf_filter_id.replace('htf_', '')}]" if use_htf and htf_filter_id else ""
     htf_desc_tag = f", HTF={htf_tf}({htf_filter_id})" if use_htf else ""
 
-    htf_sec_expr_map = {
-        "htf_ema50": 'lambda d: (d["close"] > ta.ema(d["close"], 50)).astype(float)',
-        "htf_ema200": 'lambda d: (d["close"] > ta.ema(d["close"], 200)).astype(float)',
-        "htf_ema20_50": 'lambda d: (ta.ema(d["close"], 20) > ta.ema(d["close"], 50)).astype(float)',
-        "htf_supertrend": 'lambda d: (ta.supertrend(d["high"], d["low"], d["close"], 3.0, 10)[1] < 0).astype(float)',
-        "htf_adx20": 'lambda d: ((ta.adx(d["high"], d["low"], d["close"], 14) > 20.0) & (ta.ema(d["close"], 20) > ta.ema(d["close"], 50))).astype(float)',
-        "htf_artemis": 'lambda d: (ta.rsi(d["close"], 14) > 50.0).astype(float)',
-        "htf_alf": 'lambda d: (ta.ema(d["close"], 14) > ta.ema(d["close"], 14).shift(1)).astype(float)',
-        "htf_pkama": 'lambda d: (ta.ema(d["close"], 50) > ta.ema(d["close"], 50).shift(1)).astype(float)',
-        "htf_kama_cloud": 'lambda d: (ta.ema((d["high"] + d["low"]) * 0.5, 25) > ta.ema((d["high"] + d["low"]) * 0.5, 50)).astype(float)',
-        "htf_dyn_channel": 'lambda d: ((ta.linreg(d["close"], 10, 0) > ta.linreg(d["close"], 10, 0).shift(5)) & (d["close"] > ta.sma(d["close"], 20))).astype(float)',
-        "htf_channel_step": 'lambda d: ((ta.linreg(d["close"], 10, 0).diff() > 0) & ((ta.linreg(d["close"], 10, 0).diff().abs() / ta.atr(d["high"], d["low"], d["close"], 20).replace(0.0, float("nan"))) > 0.25)).astype(float)',
-    }
-    if use_htf and htf_filter_id in htf_sec_expr_map:
-        htf_code_block = (
-            f'    htf_bull = ctx.security("{htf_tf}", {htf_sec_expr_map[htf_filter_id]}) > 0.5\n'
-            f'    entry = ({entry_expr}) & ({filter_expr}) & htf_bull'
-        )
-    else:
-        htf_code_block = f'    entry = ({entry_expr}) & ({filter_expr})'
+    if use_htf and htf_filter_id not in HTF_FILTER_LABELS:
+        raise ValueError(f"Filtre HTF inconnu : {htf_filter_id}")
+    htf_code_block = f'    entry = ({entry_expr}) & ({filter_expr})'
 
     code = f'''"""Stratégie générée par l'Explorateur Auto du Labo ({strat_id})."""
 
@@ -941,14 +944,17 @@ import pandas as pd
 
 from app import pine_ta as ta
 from app.script_sdk import Input, ScriptContext
+from app.lab_engine import _candidate_signals, _artemis_signal
 
 ID = "{strat_id}"
 NAME = "[Auto] {entry_id} + {filter_id} -> {exit_id}{htf_name_tag}"
 DESCRIPTION = "Découverte automatique par permutation (Entry={entry_id}, Filter={filter_id}, Exit={exit_id}{htf_desc_tag})."
 {profile_line}INPUTS = {inputs_block}
+BACKTEST_DEFAULTS = {dict(risk or {})!r}
+BACKTEST_MODE = {mode!r}
 
 
-def generate_signals(ctx: ScriptContext) -> dict[str, pd.Series]:
+def _base_signals(ctx: ScriptContext) -> dict[str, pd.Series]:
 {htf_code_block}
     exit_sig = {exit_expr}
     empty = pd.Series(False, index=ctx.df.index)
@@ -958,6 +964,9 @@ def generate_signals(ctx: ScriptContext) -> dict[str, pd.Series]:
         "long_exit": exit_sig,
         "short_exit": empty,
     }}
+
+
+generate_signals = _candidate_signals(_base_signals, {filter2_id!r}, {mode!r}, {htf_tf!r}, {htf_filter_id!r})
 '''
     return strat_id, code
 
@@ -999,9 +1008,10 @@ def run_walk_forward(
 
         df_is = df.iloc[start:cut].reset_index(drop=True)
         df_oos = df.iloc[cut:end].reset_index(drop=True)
-        from .script_sdk import cutoff, TIMEFRAME_SECONDS
+        from .script_sdk import cutoff
+        from .market_data import candle_close_times
         def evaluate(frame, params, offset=0):
-            token = cutoff.set(int(frame.time.iloc[-1]) + TIMEFRAME_SECONDS[timeframe])
+            token = cutoff.set(int(candle_close_times(frame.time, timeframe).iloc[-1]))
             try:
                 ctx = ScriptContext(df=frame, symbol=symbol, provider=provider, timeframe=timeframe, inputs=params)
                 signals = script.module.generate_signals(ctx)
@@ -1120,20 +1130,22 @@ def _compute_robustness_score(
 
 def run_auto_wizard(df_by_tf, symbol, primary_tf, cfg, train_pct=75, final_pct=20,
                     cross_asset_dfs=None, **options):
-    from .script_sdk import cutoff, TIMEFRAME_SECONDS
+    from .script_sdk import cutoff
+    from .market_data import candle_close_times
     from .db import get_db
     import time
     import json
     full = df_by_tf[primary_tf]
-    seconds = TIMEFRAME_SECONDS[primary_tf]
-    full = full[full.time + seconds <= time.time()].reset_index(drop=True)
+    full = full[candle_close_times(full.time, primary_tf) <= time.time()].reset_index(drop=True)
+    if not 1 <= final_pct <= 80:
+        raise ValueError("La période finale doit représenter entre 1 et 80 % des données")
     split = len(full) * (100 - final_pct) // 100
     if split < 40 or len(full) - split < 10 or not 1 <= train_pct < 100:
         raise ValueError("Historique insuffisant pour les trois périodes")
     start = int(full.time.iloc[split])
-    end = int(full.time.iloc[-1]) + seconds
+    end = int(candle_close_times(full.time, primary_tf).iloc[-1])
     def before(frame, tf):
-        return frame[frame.time + TIMEFRAME_SECONDS[tf] <= start].reset_index(drop=True)
+        return frame[candle_close_times(frame.time, tf) <= start].reset_index(drop=True)
     token = cutoff.set(start)
     try:
         result = _select_wizard({tf: before(df, tf) for tf, df in df_by_tf.items()},
@@ -1153,7 +1165,8 @@ def run_auto_wizard(df_by_tf, symbol, primary_tf, cfg, train_pct=75, final_pct=2
     result["monte_carlo"] = champion["mc"]
     token = cutoff.set(end)
     try:
-        signals = generate(ScriptContext(df=full, symbol=symbol, provider="auto", timeframe=primary_tf, inputs=inputs))
+        signals = generate(ScriptContext(df=full, symbol=symbol, provider="auto", timeframe=primary_tf,
+                                         inputs=inputs, mtf_cache=dict(df_by_tf)))
     finally:
         cutoff.reset(token)
     test = run_backtest(full.iloc[split:].reset_index(drop=True),
@@ -1168,7 +1181,15 @@ def run_auto_wizard(df_by_tf, symbol, primary_tf, cfg, train_pct=75, final_pct=2
     return result
 
 
-def _candidate_signals(generate, filter_id, mode):
+def _artemis_signal(ctx, name):
+    from .script_loader import registry
+    indicator = registry.get_indicator("artemis_momentum")
+    if indicator is None:
+        raise ValueError("Indicateur Artemis Momentum introuvable")
+    return indicator.module.compute_artemis_core(ctx)[name]
+
+
+def _candidate_signals(generate, filter_id, mode, htf_tf=None, htf_filter_id=None):
     def compute(ctx):
         signals = generate(ctx)
         filters = {
@@ -1185,6 +1206,10 @@ def _candidate_signals(generate, filter_id, mode):
         elif mode == "both":
             signals["short_entry"] = signals["long_exit"].copy()
             signals["short_exit"] = signals["long_entry"].copy()
+        if htf_tf and htf_filter_id not in (None, "none", "htf_none", "off", "auto"):
+            htf_data = ctx._get_tf_df(htf_tf)
+            signals = apply_htf_filter_to_signals(signals, ctx.df, ctx.timeframe,
+                                                   htf_tf, htf_filter_id, htf_data)
         return signals
     return compute
 
@@ -1309,8 +1334,9 @@ def _select_wizard(
             "htf_filter_id": "htf_none",
             "htf_filter_label": "Aucun filtre HTF",
             "risk_label": "Sortie pure",
-            "atr_sl_mult": None,
-            "atr_tp_mult": None,
+            "atr_sl_mult": cfg.atr_sl_mult,
+            "atr_tp_mult": cfg.atr_tp_mult,
+            "trailing_stop_pct": cand.get("trailing_stop_pct") if cand.get("trailing_stop_pct") is not None else cfg.trailing_stop_pct,
             "evolved_rank": min(cand["in_sample"]["sharpe_ratio"], cand["out_of_sample"]["sharpe_ratio"]) + cand["metrics"].get("algo_score", 0) / 100.0,
         }
 
@@ -1327,19 +1353,15 @@ def _select_wizard(
 
                 mut_sigs = {
                     "long_entry": base_sigs["long_entry"] & f2_ser & h_bull,
-                    "short_entry": base_sigs["short_entry"] & h_bear,
+                    "short_entry": base_sigs["short_entry"] & (f2_ser if mode == "short_only" else all_true_htf) & h_bear,
                     "long_exit": base_sigs["long_exit"],
                     "short_exit": base_sigs["short_exit"],
                 }
-                mut_cfg = BacktestConfig(
-                    initial_capital=cfg.initial_capital,
-                    fee_pct=cfg.fee_pct,
-                    slippage_pct=cfg.slippage_pct,
-                    fill_on=cfg.fill_on,
+                mut_cfg = replace(cfg,
                     allow_short=mode in ("short_only", "both"),
                     atr_sl_mult=r_sl,
                     atr_tp_mult=r_tp,
-                    trailing_stop_pct=r_tr if r_tr is not None else cand.get("trailing_stop_pct"),
+                    trailing_stop_pct=r_tr if r_tr is not None else (cand.get("trailing_stop_pct") if cand.get("trailing_stop_pct") is not None else cfg.trailing_stop_pct),
                 )
                 bt_m = run_backtest_with_split(primary_df, mut_sigs, mut_cfg, train_pct=train_pct)
                 mm = bt_m["metrics"]
@@ -1361,13 +1383,15 @@ def _select_wizard(
                         "risk_label": r_lbl,
                         "atr_sl_mult": r_sl,
                         "atr_tp_mult": r_tp,
-                        "trailing_stop_pct": r_tr if r_tr is not None else cand.get("trailing_stop_pct"),
+                        "trailing_stop_pct": r_tr if r_tr is not None else (cand.get("trailing_stop_pct") if cand.get("trailing_stop_pct") is not None else cfg.trailing_stop_pct),
                         "metrics": mm,
                         "in_sample": is_m,
                         "out_of_sample": oos_m,
                         "evolved_rank": rank,
                     }
 
+        if locked_htf_filter not in (None, "auto", "htf_none", "none") and best_variant["htf_filter_id"] != locked_htf_filter:
+            continue
         evolved_pool.append(best_variant)
 
     evolved_pool.sort(key=lambda r: r["evolved_rank"], reverse=True)
@@ -1404,27 +1428,26 @@ def _select_wizard(
             cand["exit_id"],
             htf_tf=cand.get("htf_tf"),
             htf_filter_id=cand.get("htf_filter_id"),
+            filter2_id=cand.get("filter2_id"),
+            mode=mode,
         )
         ns: dict[str, Any] = {}
         exec(compile(code, "<wizard>", "exec"), ns)
-        gen_fn = _candidate_signals(ns["generate_signals"], cand.get("filter2_id"), mode)
+        gen_fn = ns["generate_signals"]
         wiz_inputs = resolve_inputs(ns.get("INPUTS", []), {})
 
+        top_trades = []
+        tf_cfg = replace(cfg,
+                         allow_short=mode in ("short_only", "both"),
+                         atr_sl_mult=cand.get("atr_sl_mult"),
+                         atr_tp_mult=cand.get("atr_tp_mult"),
+                         trailing_stop_pct=cand.get("trailing_stop_pct"))
         for tf in dict.fromkeys((primary_tf, "1d", "4h", "1h")):
             tf_df = df_by_tf.get(tf)
             if tf_df is None or len(tf_df) < 40:
                 mtf_scores[tf] = None
                 continue
-            tf_ctx = ScriptContext(df=tf_df, symbol=symbol, provider="auto", timeframe=tf, inputs=wiz_inputs)
-            tf_cfg = BacktestConfig(
-                initial_capital=cfg.initial_capital,
-                fee_pct=cfg.fee_pct,
-                slippage_pct=cfg.slippage_pct,
-                fill_on=cfg.fill_on,
-                allow_short=mode in ("short_only", "both"),
-                atr_sl_mult=cand.get("atr_sl_mult"), atr_tp_mult=cand.get("atr_tp_mult"),
-                trailing_stop_pct=cand.get("trailing_stop_pct"),
-            )
+            tf_ctx = ScriptContext(df=tf_df, symbol=symbol, provider="auto", timeframe=tf, inputs=wiz_inputs, mtf_cache=dict(df_by_tf))
             bt_tf = run_backtest(tf_df, gen_fn(tf_ctx), tf_cfg)
             mtf_scores[tf] = {
                 "bars": len(tf_df),

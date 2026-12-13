@@ -25,6 +25,8 @@ class LoadedScript:
         self.description: str = getattr(module, "DESCRIPTION", "")
         self.overlay: bool = bool(getattr(module, "OVERLAY", False))
         self.profile: str | None = getattr(module, "PROFILE", None)
+        self.backtest_defaults: dict[str, Any] = getattr(module, "BACKTEST_DEFAULTS", {})
+        self.backtest_mode: str | None = getattr(module, "BACKTEST_MODE", None)
         self.inputs: list[Input] = list(getattr(module, "INPUTS", []))
         self.mtime: float = path.stat().st_mtime
 
@@ -36,6 +38,8 @@ class LoadedScript:
             "description": self.description,
             "overlay": self.overlay,
             "profile": self.profile,
+            "backtest_defaults": self.backtest_defaults,
+            "backtest_mode": self.backtest_mode,
             "file": self.path.name,
             "inputs": [inp.to_dict() for inp in self.inputs],
         }

@@ -121,6 +121,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const [allowShort, setAllowShort] = useState(true);
   const [slPct, setSlPct] = useState('');
   const [tpPct, setTpPct] = useState('');
+  const [trailingPct, setTrailingPct] = useState('');
   const [atrSlMult, setAtrSlMult] = useState('');
   const [atrTpMult, setAtrTpMult] = useState('');
   const [riskPct, setRiskPct] = useState('');
@@ -131,6 +132,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const manualRiskOverrides =
     (slPct ? 1 : 0) +
     (tpPct ? 1 : 0) +
+    (trailingPct ? 1 : 0) +
     (atrSlMult ? 1 : 0) +
     (atrTpMult ? 1 : 0) +
     (riskPct ? 1 : 0) +
@@ -138,6 +140,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
   const resetManualRiskAuto = () => {
     setSlPct('');
     setTpPct('');
+    setTrailingPct('');
     setAtrSlMult('');
     setAtrTpMult('');
     setRiskPct('');
@@ -285,7 +288,7 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
         allow_short: allowShort,
         stop_loss_pct: slPct ? parseFloat(slPct) : null,
         take_profit_pct: tpPct ? parseFloat(tpPct) : null,
-        trailing_stop_pct: null,
+        trailing_stop_pct: trailingPct ? parseFloat(trailingPct) : null,
         atr_sl_mult: atrSlMult ? parseFloat(atrSlMult) : null,
         atr_tp_mult: atrTpMult ? parseFloat(atrTpMult) : null,
         risk_per_trade_pct: riskPct ? parseFloat(riskPct) : null,
@@ -336,6 +339,10 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
         allow_short: allowShort,
         stop_loss_pct: slPct ? parseFloat(slPct) : null,
         take_profit_pct: tpPct ? parseFloat(tpPct) : null,
+        trailing_stop_pct: trailingPct ? parseFloat(trailingPct) : null,
+        atr_sl_mult: atrSlMult ? parseFloat(atrSlMult) : null,
+        atr_tp_mult: atrTpMult ? parseFloat(atrTpMult) : null,
+        risk_per_trade_pct: riskPct ? parseFloat(riskPct) : null,
         train_pct: trainPct,
         rank_by: rankBy,
         max_combos: 60,
@@ -544,6 +551,11 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }} title="Take-Profit en pourcentage fixe">
             TP%
             <input type="number" className="tv-input" style={{ width: 52 }} placeholder="off" value={tpPct} onChange={(e) => setTpPct(e.target.value)} />
+          </label>
+
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }} title="Stop suiveur en pourcentage">
+            Trail%
+            <input type="number" className="tv-input" style={{ width: 52 }} placeholder="off" value={trailingPct} onChange={(e) => setTrailingPct(e.target.value)} />
           </label>
 
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }} title="Stop-Loss adaptatif basé sur l’ATR(14) (ex: 2 = 2×ATR)">
@@ -1068,6 +1080,8 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                               const exp = await api.exportDiscoveredStrategy({
                                 entry_id: c.entry_id, filter_id: c.filter_id, exit_id: c.exit_id,
                                 profile: wizardProfile !== 'auto' ? wizardProfile : null,
+                                filter2_id: c.filter2_id, mode: wizardMode,
+                                risk: {atr_sl_mult: c.atr_sl_mult ?? null, atr_tp_mult: c.atr_tp_mult ?? null, trailing_stop_pct: c.trailing_stop_pct ?? null},
                                 htf_tf: c.htf_tf ?? null,
                                 htf_filter_id: c.htf_filter_id && c.htf_filter_id !== 'htf_none' ? c.htf_filter_id : null,
                               });
@@ -1078,7 +1092,9 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                                 position_size_value: 100, fee_pct: feePct, slippage_pct: slippagePct,
                                 fill_on: fillOn, allow_short: wizardMode !== 'long_only',
                                 stop_loss_pct: null, take_profit_pct: null,
-                                trailing_stop_pct: c.trailing_stop_pct ?? null, train_pct: trainPct, save_run: true,
+                                trailing_stop_pct: c.trailing_stop_pct ?? null,
+                                atr_sl_mult: c.atr_sl_mult ?? null, atr_tp_mult: c.atr_tp_mult ?? null,
+                                train_pct: trainPct, save_run: true,
                               });
                               onResultChange(bt);
                               onBackToChart();
@@ -1094,11 +1110,17 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                               const exp = await api.exportDiscoveredStrategy({
                                 entry_id: c.entry_id, filter_id: c.filter_id, exit_id: c.exit_id,
                                 profile: wizardProfile !== 'auto' ? wizardProfile : null,
+                                filter2_id: c.filter2_id, mode: wizardMode,
+                                risk: {atr_sl_mult: c.atr_sl_mult ?? null, atr_tp_mult: c.atr_tp_mult ?? null, trailing_stop_pct: c.trailing_stop_pct ?? null},
                                 htf_tf: c.htf_tf ?? null,
                                 htf_filter_id: c.htf_filter_id && c.htf_filter_id !== 'htf_none' ? c.htf_filter_id : null,
                               });
                               onStrategiesUpdated(exp.strategies);
                               setStrategyId(exp.strategy_id);
+                              setAllowShort(wizardMode !== 'long_only');
+                              setAtrSlMult(c.atr_sl_mult == null ? '' : String(c.atr_sl_mult));
+                              setAtrTpMult(c.atr_tp_mult == null ? '' : String(c.atr_tp_mult));
+                              setTrailingPct(c.trailing_stop_pct == null ? '' : String(c.trailing_stop_pct));
                               setStrategyInputs({});
                               setTab('optimizer');
                             }}
@@ -1113,6 +1135,8 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
                               const r = await api.exportDiscoveredStrategy({
                                 entry_id: c.entry_id, filter_id: c.filter_id, exit_id: c.exit_id,
                                 profile: wizardProfile !== 'auto' ? wizardProfile : null,
+                                filter2_id: c.filter2_id, mode: wizardMode,
+                                risk: {atr_sl_mult: c.atr_sl_mult ?? null, atr_tp_mult: c.atr_tp_mult ?? null, trailing_stop_pct: c.trailing_stop_pct ?? null},
                                 htf_tf: c.htf_tf ?? null,
                                 htf_filter_id: c.htf_filter_id && c.htf_filter_id !== 'htf_none' ? c.htf_filter_id : null,
                               });
@@ -2146,6 +2170,13 @@ export const LabWorkspace: React.FC<LabWorkspaceProps> = ({
         selectedId={strategyId}
         onSelect={(s) => {
           setStrategyId(s.id);
+          if (s.backtest_mode) setAllowShort(s.backtest_mode !== 'long_only');
+          if (s.backtest_defaults && Object.keys(s.backtest_defaults).length) {
+            const risk = s.backtest_defaults;
+            setAtrSlMult(risk.atr_sl_mult == null ? '' : String(risk.atr_sl_mult));
+            setAtrTpMult(risk.atr_tp_mult == null ? '' : String(risk.atr_tp_mult));
+            setTrailingPct(risk.trailing_stop_pct == null ? '' : String(risk.trailing_stop_pct));
+          }
           // Initialize with .py defaults, then overlay optimized params from best SQLite run if available
           const nextInputs: Record<string, any> = {};
           for (const inp of s.inputs) nextInputs[inp.key] = inp.default;

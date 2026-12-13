@@ -74,6 +74,8 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 ## Vérifications déjà réalisées
 
-Au 13 décembre 2026, 16 tests Python passent sur la branche et la compilation du frontend a réussi avant le dernier correctif de backtest. Des essais ont couvert le replay, l'affichage de la bibliothèque et un Wizard sur données synthétiques. Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus.
+Sur la branche en cours, les tests automatisés couvrent notamment les inversions, gaps, frais, glissement et données invalides, ainsi que les clôtures mensuelles et les limites temporelles appliquées au cache. Le Wizard est testé sur des données synthétiques en modes long, short et mixte avec un filtre 4 h, et les performances d'un candidat sont comparées à celles de son script exporté. Un test modifie la période finale et vérifie que le classement reste inchangé. La compilation du frontend a réussi. Des essais antérieurs ont couvert le replay et l'affichage de la bibliothèque.
+
+Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus. Il reste notamment à vérifier davantage de filtres et de profils de risque du Wizard, les calendriers de marché, les combinaisons multi-actifs et le parcours complet dans l'interface après sauvegarde puis réutilisation d'une stratégie exportée.
 
 Sur la machine examinée, une sauvegarde de la base avant reprise a été créée dans `data/pre-v2.sqlite`. Les résultats locaux et les instantanés ne sont pas publiés dans GitHub.

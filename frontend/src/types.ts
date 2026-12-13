@@ -52,6 +52,8 @@ export interface ScriptMeta {
   best_params?: Record<string, any> | null;
   best_context?: string | null;
   profile?: string | null;
+  backtest_defaults?: Record<string, number | null>;
+  backtest_mode?: 'long_only' | 'short_only' | 'both' | null;
 }
 
 export interface PlotPoint {

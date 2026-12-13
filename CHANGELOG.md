@@ -6,6 +6,8 @@ Cette version modifie le calcul des performances et le classement des stratégie
 
 ## Moteur de simulation
 
+- Refus des données OHLC non finies ou incohérentes, des horodatages dupliqués ou désordonnés, des signaux de longueur incorrecte et des frais ou tailles invalides.
+- Clôture des unités mensuelles selon le calendrier UTC, y compris pour les données multi-unités de temps et le test final. Le calendrier propre aux marchés et leurs horaires de séance restent à étudier.
 - À l’ouverture suivante, calcul de la taille et des seuils ATR avec la dernière bougie connue. Le plus haut et le plus bas futurs de la bougie d’entrée ne modifient plus la quantité initiale.
 - Correction du double prélèvement de la commission d’entrée dans le solde de sortie. Prise en compte de la liquidation finale dans le drawdown.
 - Les nouveaux extrêmes resserrent le stop suiveur à partir de la bougie suivante. Un franchissement du take profit à l'ouverture est exécuté à cette ouverture. Si les deux seuils sont touchés ensuite dans la même bougie, le stop est prioritaire. La trajectoire exacte reste inconnue avec des données OHLC.
@@ -15,6 +17,8 @@ Cette version modifie le calcul des performances et le classement des stratégie
 
 ## Wizard et validation
 
+- Les filtres secondaires, les modes long et short et les filtres multi-unités de temps sont repris dans le code des stratégies exportées. Les calculs de sélection et les exports utilisent les mêmes masques. Les paramètres ATR et de stop suiveur du champion sont enregistrés avec sa stratégie, restaurés à sa sélection et transmis lors de son optimisation ou de son affichage sur le graphique.
+- Vérification de la limite temporelle même pour les séries multi-unités de temps déjà présentes en cache. Les composants de stratégie inconnus produisent une erreur explicite.
 - Découpage configurable dans l’interface, par défaut 60 % entraînement, 20 % validation et 20 % test. Les bornes dépendent du nombre de bougies et des minimums du moteur.
 - Réservation de la fin de l’historique avant la découverte. Coupure commune des séries multi-actifs et multi-unités de temps et limitation des lectures secondaires du SDK.
 - Calcul du Monte-Carlo par candidat, reprise des paramètres ATR dans les comparaisons et association du rapport au premier du classement définitif.
