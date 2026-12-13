@@ -29,6 +29,17 @@ def test_fee_once():
     assert r["metrics"]["net_profit"] == r["trades"][0]["pnl"]
 
 
+@pytest.mark.parametrize("side,opening,high,low", [(1, 120, 122, 85), (-1, 80, 115, 78)])
+def test_take_profit_gap_precedes_later_intrabar_stop(side, opening, high, low):
+    df = bars(4)
+    df.loc[2, ["open", "high", "low", "close"]] = [opening, high, low, opening]
+    signals = {"long_entry" if side == 1 else "short_entry": df.index == 0}
+    cfg = BacktestConfig(fee_pct=0, slippage_pct=0, stop_loss_pct=10, take_profit_pct=10)
+    result = run_backtest(df, signals, cfg)
+    assert result["trades"][0]["exit_reason"] == "TP"
+    assert result["trades"][0]["exit_price"] == opening
+
+
 def test_bootstrap():
     r = run_monte_carlo([{"pnl_pct":p} for p in (10,-5,4,-3)])
     assert r["p5_return_pct"] < r["p95_return_pct"]

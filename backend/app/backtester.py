@@ -225,7 +225,9 @@ def run_backtest(
                 atr_tp = entry_price + entry_atr * atr_tp_m
                 tp_level = min(tp_level, atr_tp) if tp_level is not None else atr_tp
 
-            if sl_level is not None and lows[i] <= sl_level:
+            if tp_level is not None and opens[i] >= tp_level:
+                _close_position(i, opens[i], "TP")
+            elif sl_level is not None and lows[i] <= sl_level:
                 _close_position(i, min(opens[i], sl_level), "SL")
             elif tp_level is not None and highs[i] >= tp_level:
                 _close_position(i, max(opens[i], tp_level), "TP")
@@ -244,7 +246,9 @@ def run_backtest(
                 atr_tp = entry_price - entry_atr * atr_tp_m
                 tp_level = max(tp_level, atr_tp) if tp_level is not None else atr_tp
 
-            if sl_level is not None and highs[i] >= sl_level:
+            if tp_level is not None and opens[i] <= tp_level:
+                _close_position(i, opens[i], "TP")
+            elif sl_level is not None and highs[i] >= sl_level:
                 _close_position(i, max(opens[i], sl_level), "SL")
             elif tp_level is not None and lows[i] <= tp_level:
                 _close_position(i, min(opens[i], tp_level), "TP")
