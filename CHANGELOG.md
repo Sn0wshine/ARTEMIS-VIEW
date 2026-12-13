@@ -1,4 +1,6 @@
-# ArtemisView 2.0.0 · 13 décembre 2026
+# ArtemisView 2.0.0 · En préparation
+
+La version 2.0 n'est pas encore publiée. Les éléments ci-dessous décrivent le travail présent sur la branche de développement et restent soumis aux vérifications de la [roadmap](ROADMAP.md).
 
 Cette version modifie le calcul des performances et le classement des stratégies. Les résultats historiques restent consultables. Comparer les simulations à configuration et période équivalentes.
 
@@ -6,7 +8,7 @@ Cette version modifie le calcul des performances et le classement des stratégie
 
 - À l’ouverture suivante, calcul de la taille et des seuils ATR avec la dernière bougie connue. Le plus haut et le plus bas futurs de la bougie d’entrée ne modifient plus la quantité initiale.
 - Correction du double prélèvement de la commission d’entrée dans le solde de sortie. Prise en compte de la liquidation finale dans le drawdown.
-- Les nouveaux extrêmes resserrent le stop suiveur à partir de la bougie suivante. En cas de conflit intrabougie, priorité au stop. La trajectoire exacte reste inconnue avec des données OHLC.
+- Les nouveaux extrêmes resserrent le stop suiveur à partir de la bougie suivante. Un franchissement du take profit à l'ouverture est exécuté à cette ouverture. Si les deux seuils sont touchés ensuite dans la même bougie, le stop est prioritaire. La trajectoire exacte reste inconnue avec des données OHLC.
 - Annualisation du Sharpe selon la fréquence observée sur la durée écoulée. Les périodes courtes et irrégulières restent sensibles à cette approximation.
 - Monte-Carlo par tirage avec remise des rendements du compte, avec repli sur le rendement des trades anciens. La fréquence positive simulée décrit cet échantillon et ne constitue pas une prévision.
 - Walk-Forward avec fenêtres glissantes et sélection locale sur l’entraînement de chaque fenêtre. Exploration du premier paramètre numérique autour de la valeur initiale, paramètres fixes en son absence.

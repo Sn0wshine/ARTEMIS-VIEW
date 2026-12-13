@@ -1,0 +1,79 @@
+# Roadmap ArtemisView 2.0
+
+## Ambition et état
+
+ArtemisView 2.0 vise un terminal personnel sans plafond artificiel sur le nombre d'indicateurs ou de sorties, associé à un laboratoire de stratégies dont les résultats peuvent être examinés et reproduits. La 1.0 possède déjà des graphiques, des indicateurs Python, des backtests, un Wizard et des outils de recherche. La 2.0 renforce ces fonctions et ajoute le suivi des expériences et la simulation prospective.
+
+La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de sortie 2.0 n'a encore été publié. Une fonctionnalité présente dans le code doit encore être validée avant d'être considérée comme prête.
+
+## Ce qui change par rapport à la 1.0
+
+| Domaine | Version initiale 1.0 | Objectif 2.0 et état sur la branche |
+| --- | --- | --- |
+| Backtest | Frais, glissement, stops et signaux. Des biais et incohérences ont été identifiés. | Corrections de l'ATR à l'ouverture, des frais, des stops, du Sharpe et du Monte-Carlo introduites. Validation approfondie à terminer. |
+| Recherche | Découverte, optimisation, Wizard et analyses multi-actifs existent déjà. Les données de validation participent à la sélection. | Test final réservé, champion figé et avertissement de réutilisation introduits. Vérifier toutes les voies de fuite et la cohérence des variantes. |
+| Expériences | Les résultats sont sauvegardés avec une partie des paramètres. Les conditions exactes manquent. | Instantanés et bibliothèque introduits pour les nouveaux backtests. Les dépendances et ressources externes ne sont pas toutes capturées. Reproduction à vérifier. |
+| Archives | 57 anciens résultats locaux sans métadonnées suffisantes pour garantir leur reproduction. | Résultats d'origine conservés. 54 nouvelles simulations locales liées aux archives et trois archives sans script correspondant. Les substitutions de paramètres doivent rester visibles. |
+| Graphiques | Terminal, watchlist, dessins et indicateurs personnalisés. | Atelier, profils, comparaison, mode clôtures et replay introduits. Validation des interactions et des performances à poursuivre. |
+| Simulation | Backtests historiques. | Portefeuille fictif local et suivi prospectif d'une stratégie introduits. Vérifier les calculs, la persistance et les cas limites. Aucun ordre réel. |
+| Performance | Un calcul et un transfert par indicateur, sans limite arbitraire repérée sur les sorties. | Cache de certains calculs, mutualisation de requêtes et processus de calcul introduits. Mesurer les scénarios réels et supprimer les goulots restants. |
+| IA | Ollama local et génération de stratégies existent déjà. | Fonctionnalités IA conservées en l'état. Les nouveaux développements IA sont hors périmètre. |
+
+## Étapes jusqu'à la sortie
+
+### 1. Fiabiliser le moteur et les données
+
+- [ ] Vérifier les entrées, sorties et inversions avec des exemples de référence, en incluant frais, glissement, gaps, stops, positions courtes et fin d'historique.
+- [ ] Vérifier le traitement des bougies non clôturées, des données manquantes, des fuseaux et des calendriers de marché.
+- [ ] Tester le Monte-Carlo, le Sharpe et le Walk-Forward sur des cas dont les résultats sont calculables indépendamment.
+- [ ] Confirmer que les changements de moteur ne mélangent pas les résultats des anciennes et nouvelles générations.
+
+**Critère de passage** : tests de non-régression reproductibles et hypothèses d'exécution documentées pour les cas ambigus.
+
+### 2. Valider le laboratoire de recherche
+
+- [ ] Tester le parcours complet du Wizard en modes long et short, avec filtres, risque, multi-actifs et unités de temps différentes.
+- [ ] Prouver par des tests que la modification de la période finale ne change ni la sélection ni les paramètres du champion, y compris lors des lectures secondaires.
+- [ ] Vérifier les avertissements de réutilisation et signaler les périodes dont l'historique est inconnu.
+- [ ] Vérifier que les résultats affichés, les paramètres exportés et les simulations ultérieures correspondent à la stratégie réellement sélectionnée.
+
+**Critère de passage** : rapport cohérent sur données synthétiques et jeux d'historique représentatifs, avec limites statistiques explicites.
+
+### 3. Consolider les expériences et la migration
+
+- [ ] Tester la reprise après interruption, l'absence de doublons et les erreurs de données ou de scripts manquants.
+- [ ] Contrôler les 54 nouvelles simulations et leurs substitutions, sans les qualifier de reproductions exactes.
+- [ ] Définir les dépendances nécessaires pour rejouer une expérience, puis vérifier une restauration depuis les instantanés conservés.
+- [ ] Documenter sauvegarde et restauration de SQLite, des données, des scripts et des instantanés.
+
+**Critère de passage** : une sauvegarde restaurée conserve les archives et permet de vérifier les expériences pour lesquelles toutes les dépendances sont disponibles.
+
+### 4. Terminer le terminal et la simulation
+
+- [ ] Tester les changements d'actif et de période, la reconnexion, les profils, les indicateurs multiples et le mode clôtures.
+- [ ] Vérifier le replay et la synchronisation des graphiques, notamment au changement de plage et d'actif.
+- [ ] Tester les alertes, le portefeuille fictif, les frais, le suivi prospectif, les redémarrages et les erreurs de données.
+- [ ] Mesurer chargement, réactivité et mémoire avec de longs historiques et de nombreux indicateurs. Définir et corriger les limites observées.
+
+**Critère de passage** : parcours quotidiens validés avec données disponibles et limites pratiques affichées ou documentées.
+
+### 5. Sécuriser et documenter
+
+- [ ] Isoler réellement l'exécution des scripts Python avec des restrictions adaptées à Windows. Les processus actuels utilisent les droits de l'utilisateur et ne sont pas un bac à sable.
+- [ ] Documenter les droits et limites de l'isolation, les scripts de confiance et les fonctions qui restent dans le processus principal.
+- [ ] Compléter les guides d'installation, d'utilisation, de scripts, de données, de backtest et de dépannage. Mettre à jour le changelog selon le résultat des vérifications.
+
+**Critère de passage** : contrôle de l'isolation par des tests adaptés et documentation permettant d'installer, d'utiliser et de restaurer l'application.
+
+### 6. Valider et publier
+
+- [ ] Exécuter tous les tests automatisés, la compilation et les parcours fonctionnels de bout en bout sur la version finale.
+- [ ] Vérifier le contenu destiné au dépôt public, l'absence de secrets et l'exclusion des bases et instantanés locaux.
+- [ ] Mettre à jour les notes de version avec les résultats réellement livrés et les limites restantes.
+- [ ] Pousser les commits sur `feature/artemis-v2`, fusionner dans `main` une fois les critères remplis, puis créer et publier le tag `v2.0.0` et les notes de version GitHub.
+
+## Vérifications déjà réalisées
+
+Au 13 décembre 2026, 16 tests Python passent sur la branche et la compilation du frontend a réussi avant le dernier correctif de backtest. Des essais ont couvert le replay, l'affichage de la bibliothèque et un Wizard sur données synthétiques. Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus.
+
+Sur la machine examinée, une sauvegarde de la base avant reprise a été créée dans `data/pre-v2.sqlite`. Les résultats locaux et les instantanés ne sont pas publiés dans GitHub.

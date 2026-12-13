@@ -1,6 +1,6 @@
 # ArtemisView 2.0
 
-Terminal local de recherche et de simulation. [Notes de version](CHANGELOG.md)
+Terminal local de recherche et de simulation. La version 2.0 est en développement sur `feature/artemis-v2`. Consulter la [roadmap](ROADMAP.md) et les [notes de version en préparation](CHANGELOG.md).
 
 ## Démarrage Windows
 
