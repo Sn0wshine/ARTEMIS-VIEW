@@ -1,4 +1,5 @@
 import { Desk } from './components/Desk';
+import { lastClosedIndex, mergeFreshCandles } from './candleTiming';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { api, wsUrl } from './api';
@@ -87,8 +88,16 @@ export default function App() {
   const [connected,setConnected]=useState('…')
   const requests=useRef(new Map<string,number>())
   const loadId=useRef(0)
+  const liveRevision=useRef(0)
+  const recentLive=useRef<Candle[]>([])
   const [candles, setCandles] = useState<Candle[]>([]);
   const [loadingCandles, setLoadingCandles] = useState(false);
+  const [candlesError, setCandlesError] = useState<string | null>(null);
+  const [clockSeconds, setClockSeconds] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const timer = window.setInterval(() => setClockSeconds(Date.now() / 1000), 30000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [watchlistOpen, setWatchlistOpen] = useState(true);
@@ -298,12 +307,24 @@ export default function App() {
   const loadCandles = useCallback(
     async (forceRefresh = true) => {
       const id=++loadId.current;
+      const startRevision=liveRevision.current;
       setLoadingCandles(true);
       try {
         const res = await api.getCandles(symbol, timeframe, provider, 6000, forceRefresh);
-        if(id===loadId.current)setCandles(res.candles);
+        if(id===loadId.current){
+          const fresh = liveRevision.current !== startRevision ? recentLive.current : []
+          const merged = mergeFreshCandles(res.candles, fresh)
+          if (!merged.length) throw new Error('Aucune bougie disponible')
+          setCandles(merged)
+          setCandlesError(null)
+          if(provider !== 'binance') setConnected('Relevé actualisé')
+        }
       } catch (err) {
         console.error('Failed loading candles:', err);
+        if(id===loadId.current){
+          setCandlesError(err instanceof Error ? err.message : 'Chargement des bougies impossible')
+          if(provider !== 'binance') setConnected('Échec du relevé')
+        }
       } finally {
         if(id===loadId.current)setLoadingCandles(false);
       }
@@ -314,6 +335,8 @@ export default function App() {
   // Escape key returns to Select cursor
   useEffect(() => {
     setCandles([])
+    setCandlesError(null)
+    recentLive.current = []
     seek(null)
     requests.current.clear()
     noMoreHistoryRef.current = false;
@@ -392,11 +415,18 @@ export default function App() {
   candlesLenRef.current = candles.length;
 
   const lastBar=candles.at(-1)
-  const before=replay ? (candles[replay-1]?.time ?? 0)+1 : confirmed ? lastBar?.time : undefined
-  const live=useRef(lastBar)
-  live.current=lastBar
+  const selectedBar = replay !== null ? candles[replay - 1]
+    : confirmed ? candles[lastClosedIndex(candles, timeframe, clockSeconds)] : lastBar
+  const before = (replay !== null || confirmed) && selectedBar ? selectedBar.time + 1 : undefined
+  const selectedRef=useRef(selectedBar)
+  selectedRef.current=selectedBar
   const recomputeIndicator = useCallback(
     async (ind: ActiveIndicator) => {
+      if ((confirmed || replay !== null) && !selectedRef.current) {
+        setActiveIndicators(prev => prev.map(x => x.instanceId === ind.instanceId
+          ? {...x, result: undefined, loading: false, error: 'Aucune bougie clôturée disponible'} : x))
+        return
+      }
       const token=performance.now()
       requests.current.set(ind.instanceId,token)
       setActiveIndicators((prev) =>
@@ -404,7 +434,7 @@ export default function App() {
       );
       try {
         const res = await api.runIndicator({
-          before, latest: before ? undefined : live.current,
+          before, latest: selectedRef.current,
           script_id: ind.scriptId,
           symbol,
           provider,
@@ -425,24 +455,30 @@ export default function App() {
         );
       }
     },
-    [symbol, provider, timeframe,before]
+    [symbol, provider, timeframe,before,confirmed,replay]
   );
 
   // Debounce indicator recalculation when candles.length changes (history load / new bar)
   useEffect(() => {
     if (candles.length === 0) return;
+    if ((confirmed || replay !== null) && !selectedBar) {
+      setActiveIndicators(prev => prev.map(x => x.result || x.loading || x.error !== 'Aucune bougie clôturée disponible'
+        ? {...x, result: undefined, loading: false, error: 'Aucune bougie clôturée disponible'} : x))
+      requests.current.clear()
+      return;
+    }
     const t = window.setTimeout(() => {
       for (const ind of activeIndicatorsRef.current) {
         recomputeIndicator(ind);
       }
     }, 250);
     return () => window.clearTimeout(t);
-  }, [candles.length, symbol, timeframe, provider, recomputeIndicator, before ? null : lastBar]);
+  }, [candles.length, symbol, timeframe, provider, recomputeIndicator, confirmed, replay, selectedBar, before ? null : lastBar]);
 
   // Live Binance WebSocket ticks (throttled to avoid cloning 6000-bar array on every tick)
   useEffect(() => {
     if (provider !== 'binance') {
-      setConnected('Relevé périodique')
+      setConnected('Relevé en cours')
       const timer=setInterval(()=>loadCandles(true),60000)
       return ()=>clearInterval(timer)
     }
@@ -453,10 +489,17 @@ export default function App() {
     let retry=0
     let ws:WebSocket
     let flushTimer: number | null = null;
+    let watchdog: number | null = null;
     function connect(){
     ws = new WebSocket(url);
-    ws.onopen=()=>setConnected('Flux connecté')
-    ws.onclose=()=>{if(!closed){setConnected('Reconnexion…');retry=window.setTimeout(connect,4000)}}
+    let lastMessage=Date.now()
+    ws.onopen=()=>setConnected('Connexion au flux…')
+    watchdog=window.setInterval(()=>{if(!closed && Date.now()-lastMessage>15000)setConnected('Flux sans mise à jour')},5000)
+    ws.onclose=()=>{
+      if(watchdog!==null)window.clearInterval(watchdog)
+      if(flushTimer!==null){window.clearTimeout(flushTimer);flushTimer=null}
+      if(!closed){setConnected('Reconnexion…');retry=window.setTimeout(connect,4000)}
+    }
     let lastFlush = 0;
     let pendingBar: Candle | null = null;
     const flushBar = () => {
@@ -464,6 +507,9 @@ export default function App() {
       const bar = pendingBar;
       pendingBar = null;
       lastFlush = performance.now();
+      setConnected('Flux connecté')
+      liveRevision.current++
+      recentLive.current=mergeFreshCandles(recentLive.current, [bar]).slice(-4)
       setCandles((prev) => {
         if (prev.length === 0) return [bar];
         const last = prev[prev.length - 1];
@@ -481,6 +527,7 @@ export default function App() {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.event === 'kline' && msg.candle) {
+          lastMessage=Date.now()
           pendingBar = msg.candle;
           const elapsed = performance.now() - lastFlush;
           if (elapsed >= 1500) {
@@ -502,6 +549,7 @@ export default function App() {
       closed=true
       window.clearTimeout(retry)
       if(flushTimer!==null)window.clearTimeout(flushTimer)
+      if(watchdog!==null)window.clearInterval(watchdog)
 
       ws.close();
     };
@@ -620,7 +668,7 @@ export default function App() {
         />
 
         <main className="center-col">
-          <Desk bars={candles} symbol={symbol} tf={timeframe} confirmed={confirmed} setConfirmed={setConfirmed}
+          <Desk bars={candles} symbol={symbol} tf={timeframe} theme={theme} confirmed={confirmed} setConfirmed={setConfirmed} candlesError={candlesError}
             replay={replay} seek={n=>{seek(n);setBacktestOpen(false)}} save={saveLayoutNow} connected={connected}
             toggleAll={visible=>setActiveIndicators(prev=>prev.map(x=>({...x,visible})))} lab={()=>setBacktestOpen(true)}/>
           <div style={{ display: backtestOpen ? 'flex' : 'none', flex: 1, minHeight: 0, flexDirection: 'column' }}>

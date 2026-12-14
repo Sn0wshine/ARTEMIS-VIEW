@@ -18,10 +18,12 @@ Le terminal écoute sur localhost:5173. L’API utilise 127.0.0.1:8000. Fermer l
 ## Utilisation
 
 - **Ctrl+K** ouvre l’Atelier. Enregistrer un profil pour retrouver le marché, la période, les indicateurs et leur visibilité. Restaurer un profil recharge la page.
-- **Temps réel / Clôtures** bascule le calcul des indicateurs. Le mode clôtures exclut la dernière bougie affichée. Les intervalles longs peuvent aussi correspondre aux fermetures de marché.
-- **Graphique et replay** ouvre un curseur historique. Avancer avec +1. Les ordres fictifs manuels sont désactivés pendant le replay.
+- **Temps réel / Clôtures** bascule le calcul des indicateurs. En mode clôtures, la dernière bougie est prise en compte si elle est terminée ; sinon le calcul s'arrête à la précédente. Les clôtures sont évaluées en UTC, sans calendrier de séance spécifique aux places boursières. Les intervalles longs peuvent aussi correspondre aux fermetures de marché. Les clôtures reçues par le flux Binance sont enregistrées localement.
+- **Graphique et replay** ouvre un curseur historique. Avancer avec +1. Le calcul des indicateurs et leurs lectures multi-unités de temps sont bornés par la clôture du curseur. Les ordres fictifs manuels sont désactivés pendant le replay. La plage du graphique de comparaison suit celle du graphique principal, et inversement.
 - **Laboratoire** lance le Wizard. Les seuils de sélection portent sur les données antérieures au test final. Le rapport affiche le statut de la période réservée.
-- **Bibliothèque** permet de consulter les paramètres et de lancer le suivi prospectif d’une expérience v2. Le suivi réévalue les bougies clôturées depuis son activation, à la minute, dans la limite des données disponibles en cache. Il faut conserver la version du script. Les profils, le portefeuille manuel et le suivi actif sont locaux au navigateur.
+- **Bibliothèque** permet de consulter les paramètres et de lancer le suivi prospectif d’une expérience v2 au format d'instantané actuel. Le suivi réévalue les bougies clôturées depuis son activation, à la minute, dans la limite des données disponibles en cache. Il s'arrête en cas de différence de configuration, de code, d'environnement Python ou de scripts, même si le changement est sans effet sur la stratégie : relancer un backtest de référence avec les versions courantes pour le reprendre. Les profils, le portefeuille manuel et le suivi actif sont locaux au navigateur.
+
+Le portefeuille manuel est fictif : chaque devise de cotation possède son propre capital initial, réglable avant la première transaction dans cette devise, et ses transactions comportent 0,1 % de frais. La devise est déduite des paires avec `/` ; pour les autres symboles, la renseigner manuellement. Aucun taux de change n'est appliqué. Les anciennes transactions sans devise restent visibles séparément et ne sont pas ajoutées aux nouveaux comptes. Le journal et les capitaux sont conservés dans le stockage local du navigateur ; la sauvegarde serveur ci-dessous ne les inclut pas.
 
 ## Archives et sauvegarde
 
@@ -42,7 +44,10 @@ Depuis la bibliothèque, « Vérifier avec les instantanés » recalcule les mé
 
 ```powershell
 backend/.venv/Scripts/python.exe -m pytest -q backend/tests -p no:cacheprovider
+npm.cmd --prefix frontend test
 npm.cmd --prefix frontend run build
 ```
 
 Les tests couvrent les calculs, la sélection chronologique, le traitement des erreurs et des scénarios synthétiques. Les données réelles dépendent du fournisseur. Les résultats des simulations restent sensibles à la qualité de l’historique, aux frais et aux hypothèses d’exécution.
+
+Pour mesurer séparément la sérialisation synthétique de nombreux indicateurs : `backend/.venv/Scripts/python.exe backend/bench_terminal.py`. Cette mesure ne représente ni le temps de rendu du navigateur ni la consommation mémoire totale de l'application.

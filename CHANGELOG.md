@@ -46,11 +46,14 @@ Cette version modifie le calcul des performances et le classement des stratégie
 - Alerte locale sur seuils simultanés de prix et de volume. Diagnostic de connexion, âge de la bougie et intervalles longs. Reconnexion du flux et rafraîchissement périodique pour les autres sources.
 - Recalcul en direct ou sur clôtures. Cache borné des préfixes EMA et RMA, recalcul du dernier point, regroupement des requêtes identiques en cours, cache court des historiques et compression HTTP. Les scripts personnalisés peuvent encore recalculer leur historique complet.
 - Exécution des requêtes interactives d’indicateurs et de backtests dans deux processus de calcul. Le chargement des scripts et certaines tâches du laboratoire restent dans le serveur. Cette séparation ne constitue pas un bac à sable de sécurité.
+- Le mode clôtures utilise la dernière bougie réellement terminée ; en replay, les lectures multi-unités sont bornées par la clôture visible. Les historiques reçus en retard ne remplacent plus les dernières mises à jour du flux.
+- Enregistrement local des bougies Binance clôturées, indication de reconnexion et surveillance du flux. Synchronisation de la plage de comparaison dans les deux sens.
 
 ## Simulation prospective
 
-- Portefeuille manuel local avec solde initial de 10 000 unités, frais de 0,1 %, achats et ventes fictifs et journal. Pas de conversion entre devises. Utiliser une même devise de cotation.
+- Portefeuille manuel local avec comptes distincts par devise de cotation, capital initial réglable avant la première transaction, frais de 0,1 %, achats et ventes fictifs et journal. Les anciennes transactions sans devise restent visibles séparément, sans conversion implicite.
 - Suivi d’une stratégie v2 à la fois sur les nouvelles clôtures, comparaison des rendements historique et prospectif, position ouverte et transactions. Aucun envoi d’ordre à un courtier.
+- Le suivi vérifie la configuration et les empreintes de l'expérience de référence avant et après le calcul ; une modification bloque le suivi jusqu'à un nouveau backtest de référence. Les anciens formats demeurent consultables.
 - Fonctionnalités IA inchangées.
 
 ## Mise à jour

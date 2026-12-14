@@ -55,6 +55,8 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 - [ ] Tester les alertes, le portefeuille fictif, les frais, le suivi prospectif, les redémarrages et les erreurs de données.
 - [ ] Mesurer chargement, réactivité et mémoire avec de longs historiques et de nombreux indicateurs. Définir et corriger les limites observées.
 
+Avancement : clôtures et replay bornés dans le temps, sauvegarde des clôtures Binance, prévention des réponses d'historique tardives, synchronisation des plages dans les deux sens, comptes fictifs par devise et contrôle de la version de référence du suivi prospectif. Des tests automatisés couvrent notamment les limites temporelles, la persistance des clôtures et les frais du portefeuille. Une mesure synthétique de sérialisation avec 20 000 bougies, 12 indicateurs et 24 sorties a produit 480 000 points, environ 18,5 Mo de JSON (4,4 Mo compressés), 157 Mo d'allocations Python au pic et 11 s sur la machine examinée. Ce n'est pas une mesure de chargement ou de rendu complet ; les parcours d'interface et les limites pratiques restent à valider.
+
 **Critère de passage** : parcours quotidiens validés avec données disponibles et limites pratiques affichées ou documentées.
 
 ### 5. Sécuriser et documenter

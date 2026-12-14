@@ -32,6 +32,7 @@ from .db import (
     save_backtest_run,
     save_drawing,
     update_watchlist_flag,
+    upsert_candles,
 )
 from .lab_engine import (
     apply_htf_filter_to_signals,
@@ -226,6 +227,7 @@ class BacktestRunRequest(BaseModel):
     save_run: bool = True
     forward_start: int | None = None
     script_digest: str | None = None
+    forward_run_id: int | None = None
 
 
 class OptimizeRequest(BaseModel):
@@ -646,8 +648,20 @@ def _indicator(payload):
         candles = market_data.get_candles(
             payload.symbol, timeframe=payload.timeframe, provider=prov, limit=min(eff_limit, 5000), refresh=True
         )
-    if payload.latest and not payload.before:
-        bar = dict(payload.latest, time=int(payload.latest["time"]))
+    if payload.latest:
+        import math
+        try:
+            bar = {key: float(payload.latest[key]) for key in ("time", "open", "high", "low", "close", "volume")}
+            if not all(math.isfinite(value) for value in bar.values()) or bar["time"] != int(bar["time"]):
+                raise ValueError("valeurs non finies ou date invalide")
+            bar["time"] = int(bar["time"])
+            if (bar["low"] <= 0 or bar["volume"] < 0 or bar["high"] < max(bar["open"], bar["close"])
+                    or bar["low"] > min(bar["open"], bar["close"])):
+                raise ValueError("bougie OHLC invalide")
+            if payload.before is not None and bar["time"] >= payload.before:
+                raise ValueError("bougie située après la limite demandée")
+        except (KeyError, ValueError, OverflowError) as exc:
+            raise HTTPException(422, f"Bougie invalide : {exc}") from exc
         candles = [c for c in candles if c["time"] < bar["time"]] + [bar]
     df = candles_to_df(candles)
     resolved = resolve_inputs(script.inputs, payload.inputs)
@@ -659,11 +673,19 @@ def _indicator(payload):
         inputs=resolved,
         overlay=script.overlay,
     )
+    from .script_sdk import cutoff
+    from .market_data import candle_close_times
+    limit = None
+    if payload.before is not None and not df.empty:
+        limit = min(int(candle_close_times(df.time, payload.timeframe).iloc[-1]), int(clock.time()))
+    token = cutoff.set(limit)
     try:
         script.module.calculate(ctx)
     except Exception as exc:
         logger.exception("Error running indicator %s", payload.script_id)
         raise HTTPException(status_code=500, detail=f"Indicator error: {exc}") from exc
+    finally:
+        cutoff.reset(token)
 
     return {
         "script_id": script.id,
@@ -687,6 +709,8 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
     script = registry.get_strategy(payload.strategy_id)
     if not script:
         raise HTTPException(status_code=404, detail=f"Strategy '{payload.strategy_id}' not found")
+    if payload.forward_start is not None:
+        _validate_forward_run(payload, script)
     expected_components = experiments.current_components() if payload.save_run else None
     expected_environment = experiments.runtime_environment() if payload.save_run else None
     expected_script = script.loaded_digest if payload.save_run else None
@@ -699,11 +723,8 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
             payload.symbol, timeframe=payload.timeframe, provider=prov, limit=min(eff_limit, 5000), refresh=True
         )
     df = candles_to_df(candles)
-    if payload.forward_start:
-        import hashlib
+    if payload.forward_start is not None:
         from .market_data import candle_close_times
-        if payload.save_run or hashlib.sha256(script.path.read_bytes()).hexdigest() != payload.script_digest:
-            raise HTTPException(409, "Version de stratégie différente")
         df = df[candle_close_times(df.time, payload.timeframe) <= clock.time()].reset_index(drop=True)
         if df.empty or df.time.iloc[-1] < payload.forward_start:
             return {"waiting": True}
@@ -748,12 +769,16 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
             atr_tp_mult=payload.atr_tp_mult,
             risk_per_trade_pct=payload.risk_per_trade_pct,
         )
-        if payload.forward_start:
+        if payload.forward_start is not None:
             idx = int(df.time.searchsorted(payload.forward_start))
             from .backtester import run_backtest
-            return run_backtest(df.iloc[idx:].reset_index(drop=True),
+            tracked = run_backtest(df.iloc[idx:].reset_index(drop=True),
                 {k:v.iloc[idx:].reset_index(drop=True) for k,v in signals.items()}, cfg, liquidate=False)
+            _validate_forward_run(payload, script)
+            return tracked
         bt = run_backtest_with_split(df, signals, cfg, train_pct=payload.train_pct)
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("Error running backtest %s", payload.strategy_id)
         raise HTTPException(status_code=500, detail=f"Backtest error: {exc}") from exc
@@ -786,6 +811,33 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
         "inputs": resolved,
         **bt,
     }
+
+
+def _validate_forward_run(payload: BacktestRunRequest, script):
+    """Keep a prospective simulation bound to the saved execution context."""
+    import hashlib
+    if payload.save_run or payload.forward_start is None or payload.forward_start <= 0 or not payload.forward_run_id:
+        raise HTTPException(409, "Le suivi exige une expérience de référence enregistrée")
+    run = get_backtest_run(payload.forward_run_id)
+    meta = run.get("params", {}).get("_v2") if run else None
+    if not isinstance(meta, dict) or meta.get("snapshot_format") != 2 or not isinstance(meta.get("request"), dict):
+        raise HTTPException(409, "Les versions de l'expérience de référence sont incomplètes")
+    try:
+        components = experiments.current_components()
+        same = (components == experiments.LOADED_COMPONENTS == meta.get("components")
+                and experiments.runtime_environment() == meta.get("environment")
+                and experiments.script_tree() == meta.get("script_tree")
+                and script.loaded_digest == meta.get("script") == payload.script_digest
+                and hashlib.sha256(script.path.read_bytes()).hexdigest() == script.loaded_digest)
+        saved = BacktestRunRequest(**meta["request"])
+    except (OSError, ValueError, TypeError) as exc:
+        raise HTTPException(409, f"Vérification des versions impossible : {exc}") from exc
+    fields = (*BacktestConfig.__dataclass_fields__, "strategy_id", "symbol", "timeframe", "inputs", "htf_tf", "htf_filter")
+    same = same and all(getattr(payload, name) == getattr(saved, name) for name in fields)
+    same = same and (payload.provider or infer_provider(payload.symbol)) == meta.get("provider")
+    same = same and (run["strategy_id"], run["symbol"], run["timeframe"]) == (saved.strategy_id, saved.symbol, saved.timeframe)
+    if not same:
+        raise HTTPException(409, "La configuration ou une dépendance a changé depuis l'expérience. Lance un nouveau backtest avant le suivi.")
 
 
 # --- Labo (Saved Runs Comparator, Optimizer, Local Ollama AI) ---
@@ -1264,6 +1316,11 @@ async def ws_live_price(websocket: WebSocket, symbol: str, timeframe: str = "1h"
     try:
         async for candle in market_data.stream_binance_kline(symbol, timeframe):
             await websocket.send_json({"event": "kline", "candle": candle})
+            if candle.get("is_closed"):
+                try:
+                    await asyncio.to_thread(upsert_candles, symbol, provider, normalize_timeframe(timeframe), [candle])
+                except Exception:
+                    logger.exception("Could not cache closed candle for %s %s", symbol, timeframe)
     except WebSocketDisconnect:
         return
     except Exception as exc:

@@ -5,6 +5,7 @@ export interface Candle {
   low: number;
   close: number;
   volume: number;
+  is_closed?: boolean;
 }
 
 export interface WatchlistItem {

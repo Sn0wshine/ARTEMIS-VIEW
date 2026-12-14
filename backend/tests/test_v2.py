@@ -177,6 +177,70 @@ def test_worker_survives_unknown_script():
         assert error.value.status_code == 404
 
 
+def test_replay_indicator_uses_visible_candle_and_closed_htf_only(monkeypatch, tmp_path):
+    import os
+    from types import SimpleNamespace
+    from app import main
+    path = tmp_path / "indicator.py"
+    path.write_text("# fixture", encoding="utf-8")
+    rows = bars(8)
+    selected = rows.iloc[5].to_dict()
+    selected.update(high=105., close=104.)
+    selected_time = int(selected["time"])
+    closed_at = selected_time + 3600
+    htf = bars(2)
+    htf["time"] = [closed_at - 14400, closed_at - 14399]
+    observed = {}
+    def calculate(ctx):
+        observed["close"] = ctx.close.iloc[-1]
+        def capture(data):
+            observed["htf_rows"] = len(data)
+            return data.close
+        ctx.security("4h", capture)
+    script = SimpleNamespace(path=path, mtime=os.path.getmtime(path), inputs=[], overlay=True,
+                             id="fixture", name="fixture", module=SimpleNamespace(calculate=calculate))
+    monkeypatch.setattr(main.registry, "get_indicator", lambda _: script)
+    monkeypatch.setattr(main, "_history", lambda *a: rows[rows.time < selected_time + 1].to_dict("records"))
+    monkeypatch.setattr(main.market_data, "get_dataframe", lambda *a, **k: htf)
+    payload = main.IndicatorRunRequest(script_id="fixture", symbol="TEST", provider="yahoo", timeframe="1h",
+                                       before=selected_time + 1, latest=selected)
+    main._indicator(payload)
+    assert observed == {"close": 104., "htf_rows": 1}
+
+
+def test_replay_indicator_rejects_candle_after_cursor(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from app import main
+    from fastapi import HTTPException
+    path = tmp_path / "indicator.py"
+    path.write_text("# fixture", encoding="utf-8")
+    script = SimpleNamespace(path=path, mtime=path.stat().st_mtime, inputs=[], overlay=True,
+                             id="fixture", name="fixture", module=SimpleNamespace(calculate=lambda _: None))
+    monkeypatch.setattr(main.registry, "get_indicator", lambda _: script)
+    monkeypatch.setattr(main, "_history", lambda *a: [])
+    bar = bars(1).iloc[0].to_dict()
+    payload = main.IndicatorRunRequest(script_id="fixture", symbol="TEST", before=int(bar["time"]), latest=bar)
+    with pytest.raises(HTTPException) as exc:
+        main._indicator(payload)
+    assert exc.value.status_code == 422
+
+
+def test_websocket_persists_only_closed_candles(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    saved = []
+    async def stream(symbol, timeframe):
+        bar = bars(1).iloc[0].to_dict()
+        yield {**bar, "is_closed": False}
+        yield {**bar, "is_closed": True}
+        yield {**bar, "time": int(bar["time"]) + 3600, "is_closed": False}
+    monkeypatch.setattr(main.market_data, "stream_binance_kline", stream)
+    monkeypatch.setattr(main, "upsert_candles", lambda *args: saved.append(args))
+    with TestClient(main.app).websocket_connect('/ws/live?symbol=TEST&timeframe=1h&provider=binance') as socket:
+        assert [socket.receive_json()["candle"]["is_closed"] for _ in range(3)] == [False, True, False]
+    assert len(saved) == 1 and saved[0][0:3] == ("TEST", "binance", "1h")
+
+
 def test_walk_forward():
     from types import SimpleNamespace
     from app.script_sdk import Input
@@ -207,6 +271,46 @@ def test_paper_keeps_position():
     r=run_backtest(df,{"long_entry":df.index==2},liquidate=False)
     assert r["open_quantity"]>0 and not r["trades"]
     assert r["metrics"]["final_equity"]>9900
+
+
+def test_forward_tracking_rejects_changed_code_and_configuration(monkeypatch, tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app import main, experiments
+    frame = bars(100)
+    path = tmp_path / "strategy.py"
+    path.write_text("# stable script", encoding="utf-8")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    script = SimpleNamespace(path=path, loaded_digest=digest, inputs=[],
+        module=SimpleNamespace(generate_signals=lambda ctx: {"long_entry": ctx.close > 0}))
+    monkeypatch.setattr(main.registry, "get_strategy", lambda _: script)
+    monkeypatch.setattr(main, "load_candles", lambda *a, **k: frame.to_dict("records"))
+    monkeypatch.setattr(experiments, "script_tree", lambda: {"strategy.py": digest})
+    saved = main.BacktestRunRequest(strategy_id="test", symbol="TEST", provider="yahoo", timeframe="1h")
+    meta = {"snapshot_format": 2, "components": experiments.current_components(),
+            "environment": experiments.runtime_environment(), "script_tree": {"strategy.py": digest},
+            "script": digest, "provider": "yahoo", "request": saved.model_dump()}
+    monkeypatch.setattr(main, "get_backtest_run", lambda _: {"strategy_id": "test", "symbol": "TEST",
+        "timeframe": "1h", "params": {"_v2": meta}})
+    request = saved.model_copy(update={"save_run": False, "forward_start": int(frame.time.iloc[70]),
+                                       "forward_run_id": 1, "script_digest": digest})
+    assert main.run_backtest_endpoint(request)["open_quantity"] > 0
+    with pytest.raises(HTTPException) as exc:
+        main.run_backtest_endpoint(request.model_copy(update={"fee_pct": 5}))
+    assert exc.value.status_code == 409
+    def mutate_during_run(ctx):
+        path.write_text("# changed script", encoding="utf-8")
+        return {"long_entry": ctx.close > 0}
+    script.module.generate_signals = mutate_during_run
+    with pytest.raises(HTTPException) as exc:
+        main.run_backtest_endpoint(request)
+    assert exc.value.status_code == 409
+    path.write_text("# stable script", encoding="utf-8")
+    meta["components"] = {"changed": "yes"}
+    with pytest.raises(HTTPException) as exc:
+        main.run_backtest_endpoint(request)
+    assert exc.value.status_code == 409
 
 
 def test_wizard_end_to_end(monkeypatch,tmp_path):

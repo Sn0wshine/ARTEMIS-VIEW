@@ -742,6 +742,20 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       });
     };
 
+    const syncComparison = (event: Event) => {
+      const next = (event as CustomEvent<LogicalRange>).detail;
+      const current = chart.timeScale().getVisibleLogicalRange();
+      if (!next || !Number.isFinite(next.from) || !Number.isFinite(next.to) || next.from >= next.to) return;
+      if (current && Math.abs(current.from - next.from) < 1e-6 && Math.abs(current.to - next.to) < 1e-6) return;
+      chart.timeScale().setVisibleLogicalRange(next);
+    };
+    const comparisonReady = () => {
+      const range = chart.timeScale().getVisibleLogicalRange();
+      if (range) window.dispatchEvent(new CustomEvent('artemis-range', {detail: range}));
+    };
+    window.addEventListener('artemis-comparison-range', syncComparison);
+    window.addEventListener('artemis-comparison-ready', comparisonReady);
+
     chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       if(range) window.dispatchEvent(new CustomEvent("artemis-range",{detail:range}));
       broadcastRange(range);
@@ -788,6 +802,8 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
         rafDrawRef.current = null;
       }
       detachAxisWheel();
+      window.removeEventListener('artemis-comparison-range', syncComparison);
+      window.removeEventListener('artemis-comparison-ready', comparisonReady);
       ro.disconnect();
       chart.remove();
       chartRef.current = null;

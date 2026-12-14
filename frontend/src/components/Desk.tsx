@@ -1,18 +1,23 @@
 import { useState, useEffect, useRef } from 'react'
-import { createChart, LineSeries, type Time } from 'lightweight-charts'
+import { createChart, LineSeries, type Time, type IChartApi, type ISeriesApi, type LogicalRange } from 'lightweight-charts'
 import { api } from '../api'
 import type { Candle, LabRun } from '../types'
+import { inferQuoteCurrency, normalizeCurrency, paperAccount, readPaperTrades, type PaperTrade } from '../paperLedger'
 import './desk.css'
 
-type Trade = {symbol:string, price:number, qty:number, time:number, fee:number}
 type Props = {
  bars:Candle[], symbol:string, tf:string, confirmed:boolean, setConfirmed:(v:boolean)=>void,
+ theme:'dark'|'light',
+ candlesError:string|null,
  replay:number|null, seek:(n:number|null)=>void, save:()=>void, connected:string,
  toggleAll:(v:boolean)=>void, lab:()=>void
 }
 
-function Comparison({bars,symbol,tf}:{bars:Candle[],symbol:string,tf:string}){
+function Comparison({bars,symbol,tf,theme}:{bars:Candle[],symbol:string,tf:string,theme:'dark'|'light'}){
  const host=useRef<HTMLDivElement>(null)
+ const chartRef=useRef<IChartApi|null>(null)
+ const lineRef=useRef<ISeriesApi<'Line'>|null>(null)
+ const applyingData=useRef(false)
  const [other,setOther]=useState<Candle[]>([])
  useEffect(()=>{
    let active=true
@@ -21,20 +26,34 @@ function Comparison({bars,symbol,tf}:{bars:Candle[],symbol:string,tf:string}){
    return ()=>{active=false}
  },[symbol,tf])
  useEffect(()=>{
-   if(!host.current || !other.length || !bars.length)return
-   const chart=createChart(host.current,{autoSize:true,layout:{background:{color:'#131925'},textColor:'#a0afc7'}})
-   const byTime=new Map(other.map(c=>[c.time,c.close]))
+   if(!host.current)return
+   const chart=createChart(host.current,{autoSize:true})
    const line=chart.addSeries(LineSeries,{color:'#20c5b2',lineWidth:2,title:symbol})
-   line.setData(bars.map(c=>({time:c.time as Time,...(byTime.has(c.time)?{value:byTime.get(c.time)!}:{})})))
-   const sync=(e:Event)=>chart.timeScale().setVisibleLogicalRange((e as CustomEvent).detail)
+   chartRef.current=chart
+   lineRef.current=line
+   const equal=(a:LogicalRange|null,b:LogicalRange)=>!!a && Math.abs(a.from-b.from)<1e-6 && Math.abs(a.to-b.to)<1e-6
+   const sync=(e:Event)=>{const range=(e as CustomEvent<LogicalRange>).detail;if(range && !equal(chart.timeScale().getVisibleLogicalRange(),range))chart.timeScale().setVisibleLogicalRange(range)}
+   chart.timeScale().subscribeVisibleLogicalRangeChange(range=>{
+     if(range && !applyingData.current)window.dispatchEvent(new CustomEvent('artemis-comparison-range',{detail:range}))
+   })
    window.addEventListener('artemis-range',sync)
-   chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-100),to:bars.length})
-   return ()=>{window.removeEventListener('artemis-range',sync);chart.remove()}
- },[bars,other,symbol])
+   return ()=>{window.removeEventListener('artemis-range',sync);chart.remove();chartRef.current=null;lineRef.current=null}
+ },[symbol,tf])
+ useEffect(()=>{
+   chartRef.current?.applyOptions({layout:{background:{color:theme==='dark'?'#131925':'#ffffff'},textColor:theme==='dark'?'#a0afc7':'#333333'}})
+ },[symbol,tf,theme])
+ useEffect(()=>{
+   if(!lineRef.current)return
+   const byTime=new Map(other.map(c=>[c.time,c.close]))
+   applyingData.current=true
+   try{lineRef.current.setData(bars.map(c=>({time:c.time as Time,...(byTime.has(c.time)?{value:byTime.get(c.time)!}:{})})))}
+   finally{applyingData.current=false}
+   if(bars.length && other.length)window.dispatchEvent(new Event('artemis-comparison-ready'))
+ },[bars,other,symbol,tf])
  return <div ref={host} style={{height:132,flexShrink:0}}>{!other.length && 'Comparaison · en attente de données'}</div>
 }
 
-export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,connected,toggleAll,lab}:Props){
+export function Desk({bars,symbol,tf,theme,candlesError,confirmed,setConfirmed,replay,seek,save,connected,toggleAll,lab}:Props){
  const [open,show]=useState(false)
  const [compare,setCompare]=useState('')
  const [runs,setRuns]=useState<LabRun[]>([])
@@ -45,7 +64,13 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
  const [verification,setVerification]=useState<Record<number,string>>({})
  const [migration,setMigration]=useState<any>()
  const [profiles,setProfiles]=useState<Record<string,string>>(()=>JSON.parse(localStorage.getItem('av.profiles')||'{}'))
- const [trades,record]=useState<Trade[]>(()=>JSON.parse(localStorage.getItem('av.paper')||'[]'))
+ const [paperState]=useState(()=>readPaperTrades(localStorage.getItem('av.paper')))
+ const [trades,record]=useState<PaperTrade[]>(paperState.trades)
+ const [paperError,setPaperError]=useState<string|null>(paperState.error)
+ const [currency,setCurrency]=useState(()=>inferQuoteCurrency(symbol))
+ const [initialBalances,setInitialBalances]=useState<Record<string,number>>(()=>{
+   try{const value=JSON.parse(localStorage.getItem('av.paper.initial')||'{}');return value && typeof value==='object' && !Array.isArray(value)?value:{}}catch{return {}}
+ })
  const [qty,size]=useState(1)
  const [level,setLevel]=useState(0)
  const [volume,setVolume]=useState(0)
@@ -63,8 +88,8 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
    const check=async()=>{
      try{
        const r=await fetch('/api/backtest/run',{method:'POST',signal:c.signal,headers:{'Content-Type':'application/json'},
-         body:JSON.stringify({...meta.request,provider:meta.provider,limit:0,forward_start:tracking.start,script_digest:meta.script,save_run:false})})
-       if(!r.ok)throw Error(await r.text())
+         body:JSON.stringify({...meta.request,provider:meta.provider,limit:0,forward_start:tracking.start,forward_run_id:tracking.run.id,script_digest:meta.script,save_run:false})})
+       if(!r.ok){const body=await r.json().catch(()=>({}));throw Error(body.detail || `HTTP ${r.status}`)}
        const data=await r.json()
        if(!c.signal.aborted)report(data)
      }catch(e){if(!c.signal.aborted)report({error:String(e)})}
@@ -101,12 +126,18 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
    return ()=>clearInterval(t)
  },[open])
  useEffect(()=>{setLevel(0);setAlert('')},[symbol,tf])
+ useEffect(()=>setCurrency(inferQuoteCurrency(symbol)),[symbol])
  useEffect(()=>{
-   if(last && !replay && level>0 && last.close>=level && last.volume>=volume){
+   if(last && !replay && (connected==='Flux connecté' || connected==='Relevé actualisé') && level>0 && last.close>=level && last.volume>=volume){
      setAlert(symbol+' ≥ '+level+' · volume ≥ '+volume);setLevel(0)
    }
- },[last,level,volume,symbol,replay])
- const held=trades.filter(t=>t.symbol===symbol).reduce((a,t)=>a+t.qty,0)
+ },[last,level,volume,symbol,replay,connected])
+ const quote=normalizeCurrency(currency)
+ const configuredInitial=initialBalances[quote]
+ const initial=Number.isFinite(configuredInitial) && configuredInitial>0 ? configuredInitial : 10000
+ const account=paperAccount(trades,quote,symbol,initial)
+ const legacy=paperAccount(trades,null,symbol,10000)
+ const held=account.held
  const seenOriginals=new Set<number>()
  const visibleRuns=runs.filter(r=>{
    const original=r.params._original
@@ -126,23 +157,30 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
    }catch{setRunError('Impossible de charger les expériences suivantes.')}
    finally{setLoadingRuns(false)}
  }
- const cash=trades.reduce((a,t)=>a-t.qty*t.price-t.fee,10000)
+ const cash=account.cash
+ function updateInitial(value:string){
+   const amount=Number(value)
+   if(!quote || !Number.isFinite(amount) || amount<=0 || account.trades.length)return
+   const next={...initialBalances,[quote]:amount}
+   try{localStorage.setItem('av.paper.initial',JSON.stringify(next));setInitialBalances(next)}catch{setPaperError('Impossible de sauvegarder le capital simulé.')}
+ }
  function trade(side:number){
-   if(!last || replay || !(qty>0) || !Number.isFinite(qty))return
+   if(!last || replay || !quote || paperError || !(qty>0) || !Number.isFinite(qty))return
    const fee=last.close*qty*.001
    if(side>0?cash<last.close*qty+fee:held<qty)return
-   const next=[...trades,{symbol,price:last.close,time:Date.now(),qty:side*qty,fee}]
-   localStorage.setItem('av.paper',JSON.stringify(next));record(next)
+   const next=[...trades,{symbol,currency:quote,price:last.close,time:Date.now(),qty:side*qty,fee}]
+   try{localStorage.setItem('av.paper',JSON.stringify(next));record(next)}catch{setPaperError('Impossible de sauvegarder la transaction simulée.')}
  }
  return <>
  <div className="av-strip">
  <button onClick={()=>show(!open)}>Atelier · Ctrl K</button>
  <button onClick={()=>setConfirmed(!confirmed)}>{confirmed?'Clôtures':'Temps réel'}</button>
  <span>{apiState} · {connected} · {last?Math.round((now/1000-last.time)/60)+' min depuis ouverture':'Aucune bougie'} · {gaps} intervalles longs</span>
+ {candlesError && <span role="alert">Historique : {candlesError}</span>}
  {alert && <button onClick={()=>setAlert('')}>{alert} ×</button>}
  {replay!==null && <><input type="range" min={1} max={bars.length} value={replay} onChange={e=>seek(+e.target.value)}/><button onClick={()=>seek(Math.min(bars.length,replay+1))}>+1</button><button onClick={()=>seek(null)}>Quitter replay</button></>}
  </div>
- {compare && <Comparison symbol={compare} tf={tf} bars={replay?bars.slice(0,replay):bars}/>}
+ {compare && <Comparison symbol={compare} tf={tf} theme={theme} bars={replay?bars.slice(0,replay):bars}/>}
  {open && <aside className="av-desk">
  <header><strong>Atelier · {symbol}</strong><button onClick={()=>show(false)}>Fermer ×</button></header>
  <input autoFocus placeholder="Chercher une commande" value={query} onChange={e=>filter(e.target.value)}/>
@@ -162,11 +200,16 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
  Prix ≥ <input type="number" value={level} onChange={e=>setLevel(+e.target.value)}/> Volume ≥ <input type="number" value={volume} onChange={e=>setVolume(+e.target.value)}/>
  <p>{level?'Active jusqu’au déclenchement ou au changement de marché':'Saisir un prix positif pour activer'}</p>
  <h4>Simulation locale · frais 0,1 %</h4>
- <p>Liquidités {cash.toFixed(2)} · Position {held.toFixed(6)} · Valeur {last?(held*last.close).toFixed(2):'—'}</p>
+ <label>Devise de cotation <input aria-label="Devise de cotation" value={currency} disabled={!!inferQuoteCurrency(symbol)} maxLength={12} onChange={e=>setCurrency(e.target.value.toUpperCase())} placeholder="ex. USD"/></label>
+ <label>Capital initial <input aria-label="Capital initial simulé" type="number" min="0.01" value={initial} disabled={!quote || account.trades.length>0 || !!paperError} onChange={e=>updateInitial(e.target.value)}/></label>
+ <p>Compte {quote || 'à renseigner'} · Liquidités {cash.toFixed(2)} · Position {held.toFixed(6)} · Valeur {last?(held*last.close).toFixed(2):'—'}</p>
+ <p>Comptes séparés par devise, sans conversion. Dernier cours affiché : {connected}.</p>
+ {paperError && <p role="alert">{paperError}</p>}
  <input type="number" min={0} value={qty} onChange={e=>size(+e.target.value)}/>
- <button disabled={!!replay || !last || cash<qty*last.close*1.001} onClick={()=>trade(1)}>Achat fictif</button>
- <button disabled={!!replay || held<qty} onClick={()=>trade(-1)}>Vente fictive</button>
- {trades.slice().reverse().map(t=><p key={t.time}>{new Date(t.time).toLocaleString()} · {t.symbol} · {t.qty} × {t.price}</p>)}
+ <button disabled={!!replay || !last || !quote || !!paperError || !(qty>0) || !Number.isFinite(qty) || cash<qty*last.close*1.001} onClick={()=>trade(1)}>Achat fictif</button>
+ <button disabled={!!replay || !last || !quote || !!paperError || !(qty>0) || !Number.isFinite(qty) || held<qty} onClick={()=>trade(-1)}>Vente fictive</button>
+ {account.trades.slice().reverse().map((t,i)=><p key={`${t.time}-${i}`}>{new Date(t.time).toLocaleString()} · {t.symbol} · {t.qty} × {t.price} {quote} · frais {t.fee}</p>)}
+ {legacy.trades.length>0 && <details><summary>Anciennes transactions sans devise · {legacy.trades.length}</summary><p>Historique conservé. Son ancien solde additionnait éventuellement plusieurs devises et ne peut pas être converti automatiquement.</p>{legacy.trades.slice().reverse().map((t,i)=><p key={`${t.time}-${i}`}>{new Date(t.time).toLocaleString()} · {t.symbol} · {t.qty} × {t.price} · frais {t.fee}</p>)}</details>}
  <h4>Suivi prospectif sur clôtures</h4>
  {tracking ? <><p>#{tracking.run.id} · {tracking.run.strategy_id} · {tracking.run.symbol} · depuis {new Date(tracking.start*1000).toLocaleString()}</p>
  <p>Historique {tracking.run.metrics.net_profit_pct}% · Suivi {forward?.metrics ? forward.metrics.net_profit_pct+'% · position '+forward.open_quantity : forward?.error || 'En attente de clôture'}</p>
@@ -178,7 +221,8 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
  <h4>Bibliothèque · {runs.length} expériences chargées</h4>
  <button onClick={()=>setAllVersions(!allVersions)}>{allVersions?'Masquer les reprises antérieures':'Afficher toutes les reprises chargées'}</button>
  {runError && <p role="alert">{runError}</p>}
- {visibleRuns.map(r=><details key={r.id}><summary>#{r.id} {r.strategy_id} · {r.symbol} {r.timeframe} · {r.metrics.net_profit_pct}% · {r.params._v2?'v2':'Archive'} {r.params._original?' ← #'+r.params._original:''}</summary>{r.params._v2 && !tracking && <button onClick={()=>track({run:r,start:Math.ceil(Date.now()/1000)})}>Suivre cette stratégie</button>}
+ {visibleRuns.map(r=><details key={r.id}><summary>#{r.id} {r.strategy_id} · {r.symbol} {r.timeframe} · {r.metrics.net_profit_pct}% · {r.params._v2?'v2':'Archive'} {r.params._original?' ← #'+r.params._original:''}</summary>{r.params._v2?.snapshot_format===2 && !tracking && <button onClick={()=>track({run:r,start:Math.ceil(Date.now()/1000)})}>Suivre cette stratégie</button>}
+ {r.params._v2 && r.params._v2.snapshot_format!==2 && <p>Suivi indisponible : versions de référence incomplètes. Relancer le backtest pour créer une nouvelle expérience.</p>}
  {r.params._v2 && <button onClick={async()=>{setVerification(v=>({...v,[r.id]:'Vérification en cours…'}));try{const result=await api.verifyLabRun(r.id);setVerification(v=>({...v,[r.id]:result.status==='match'?'Métriques et périodes identiques avec les instantanés disponibles. '+result.limitations:'Résultats différents : '+result.differences.join(', ')}))}catch(e){setVerification(v=>({...v,[r.id]:'Vérification impossible · '+String(e)}))}}}>Vérifier avec les instantanés</button>}
  {verification[r.id] && <p role="status">{verification[r.id]}</p>}<pre>{JSON.stringify(r,null,2)}</pre></details>)}
  {hasMore && <button onClick={loadMoreRuns} disabled={loadingRuns}>{loadingRuns?'Chargement…':'Charger les expériences précédentes'}</button>}
