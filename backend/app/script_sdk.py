@@ -102,6 +102,7 @@ class ScriptContext:
         inputs: dict[str, Any],
         overlay: bool = False,
         mtf_cache: dict[str, pd.DataFrame] | None = None,
+        offline: bool = False,
     ) -> None:
         self.df = df.reset_index(drop=True)
         self.symbol = symbol
@@ -111,6 +112,7 @@ class ScriptContext:
         self.inputs = inputs
         self.overlay = overlay
         self._mtf_cache: dict[str, pd.DataFrame] = mtf_cache if mtf_cache is not None else {}
+        self.offline = offline
 
         self.plots: list[dict[str, Any]] = []
         self.hlines: list[dict[str, Any]] = []
@@ -153,6 +155,8 @@ class ScriptContext:
             if cutoff.get() is not None:
                 return cached[candle_close_times(cached.time, norm_tf) <= cutoff.get()].reset_index(drop=True)
             return cached
+        if self.offline:
+            raise ValueError(f"Données {norm_tf} absentes des instantanés")
         try:
             tf_df = market_data.get_dataframe(
                 self.symbol,

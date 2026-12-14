@@ -28,6 +28,11 @@ Cette version modifie le calcul des performances et le classement des stratégie
 
 ## Expériences
 
+- Enregistrement des versions de Python, des paquets installés et des empreintes des fichiers locaux de l'application et des scripts. Une modification de ces fichiers ou de l'environnement exclut les anciens scores du classement courant jusqu'à leur nouvelle simulation. Les versions antérieures restent consultables.
+- Vérification à la demande des métriques et périodes à partir des instantanés, avec contrôle des empreintes et sans rechargement implicite des unités de temps absentes par le SDK. Les appels directs à des ressources externes par les scripts ne sont pas isolés.
+- Sauvegarde SQLite et fichiers de données et de scripts dans une archive contrôlée. Restauration vers un dossier séparé avec vérification d'intégrité et refus d'écrasement.
+- Bibliothèque chargée par pages, avec les reprises antérieures masquées par défaut et accessibles à la demande. Les valeurs remplacées, les clés ignorées et les hypothèses de migration sont consultables dans le bilan.
+- Protection contre les doublons lors de reprises concurrentes et rechargement des scripts basé sur leur contenu, y compris si leur date de modification reste identique.
 - Le meilleur résultat proposé dans la bibliothèque est limité aux expériences dont les empreintes des modules de calcul et du script correspondent aux fichiers actuels. Les résultats d'origine restent consultables. Cette comparaison ne vérifie pas les versions des dépendances externes.
 - La reprise des archives est idempotente pour une même version des composants et du script. Elle peut créer une nouvelle simulation liée à l'archive lorsqu'une de ces versions change.
 - Instantanés compressés du script, du moteur et des séries utilisées par les backtests manuels enregistrés. Conservation de la configuration et des métriques par période. Signalement des erreurs de sauvegarde.

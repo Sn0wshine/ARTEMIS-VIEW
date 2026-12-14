@@ -38,6 +38,11 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
  const [open,show]=useState(false)
  const [compare,setCompare]=useState('')
  const [runs,setRuns]=useState<LabRun[]>([])
+ const [allVersions,setAllVersions]=useState(false)
+ const [hasMore,setHasMore]=useState(false)
+ const [loadingRuns,setLoadingRuns]=useState(false)
+ const [runError,setRunError]=useState('')
+ const [verification,setVerification]=useState<Record<number,string>>({})
  const [migration,setMigration]=useState<any>()
  const [profiles,setProfiles]=useState<Record<string,string>>(()=>JSON.parse(localStorage.getItem('av.profiles')||'{}'))
  const [trades,record]=useState<Trade[]>(()=>JSON.parse(localStorage.getItem('av.paper')||'[]'))
@@ -87,7 +92,11 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
    if(!open)return
    const refresh=()=>fetch('/api/migration').then(r=>r.json()).then(setMigration).catch(()=>{})
    refresh()
-   api.listLabRuns(500).then(r=>setRuns(r.runs)).catch(()=>setRuns([]))
+   setLoadingRuns(true)
+   setRunError('')
+   api.listLabRuns(100).then(r=>{setRuns(r.runs);setHasMore(r.runs.length===100)})
+     .catch(()=>{setRuns([]);setRunError('Impossible de charger les expériences.')})
+     .finally(()=>setLoadingRuns(false))
    const t=setInterval(refresh,2000)
    return ()=>clearInterval(t)
  },[open])
@@ -98,6 +107,25 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
    }
  },[last,level,volume,symbol,replay])
  const held=trades.filter(t=>t.symbol===symbol).reduce((a,t)=>a+t.qty,0)
+ const seenOriginals=new Set<number>()
+ const visibleRuns=runs.filter(r=>{
+   const original=r.params._original
+   if(original == null)return true
+   if(seenOriginals.has(original))return allVersions
+   seenOriginals.add(original)
+   return true
+ })
+ async function loadMoreRuns(){
+   const lastId=runs.at(-1)?.id
+   if(!lastId || loadingRuns)return
+   setLoadingRuns(true);setRunError('')
+   try{
+     const next=await api.listLabRuns(100,lastId)
+     setRuns(prev=>[...prev,...next.runs.filter(r=>!prev.some(p=>p.id===r.id))])
+     setHasMore(next.runs.length===100)
+   }catch{setRunError('Impossible de charger les expériences suivantes.')}
+   finally{setLoadingRuns(false)}
+ }
  const cash=trades.reduce((a,t)=>a-t.qty*t.price-t.fee,10000)
  function trade(side:number){
    if(!last || replay || !(qty>0) || !Number.isFinite(qty))return
@@ -146,9 +174,14 @@ export function Desk({bars,symbol,tf,confirmed,setConfirmed,replay,seek,save,con
  <details><summary>Transactions simulées</summary><pre>{JSON.stringify(forward?.trades,null,2)}</pre></details></> : <p>Ouvrir une expérience v2 pour démarrer.</p>}
  <h4>Reprise des archives · {migration ? migration.done+'/'+migration.total+' · '+migration.status : '· API v2 requise'}</h4>
  <button disabled={!migration} onClick={()=>fetch('/api/migration/'+(migration?.status==='running'?'cancel':'start'),{method:'POST'})}>{migration?.status==='running'?'Annuler':'Reprendre'}</button>
- <details><summary>Bilan</summary>{migration?.details?.map((d:any)=><p key={d.id}>#{d.id} {d.strategy} · {d.status} {d.reason}</p>)}</details>
- <h4>Bibliothèque · {runs.length} expériences</h4>
- {runs.map(r=><details key={r.id}><summary>#{r.id} {r.strategy_id} · {r.symbol} {r.timeframe} · {r.metrics.net_profit_pct}% · {r.params._v2?'v2':'Archive'} {r.params._original?' ← #'+r.params._original:''}</summary>{r.params._v2 && !tracking && <button onClick={()=>track({run:r,start:Math.ceil(Date.now()/1000)})}>Suivre cette stratégie</button>}<pre>{JSON.stringify(r,null,2)}</pre></details>)}
+ <details><summary>Bilan</summary>{migration?.details?.map((d:any)=><details key={d.id}><summary>#{d.id} {d.strategy} · {d.status} {d.reason}</summary><pre>{JSON.stringify({valeurs_par_defaut:d.defaults, valeurs_remplacees:d.replaced, cles_ignorees:d.ignored, hypotheses:d.assumptions},null,2)}</pre></details>)}</details>
+ <h4>Bibliothèque · {runs.length} expériences chargées</h4>
+ <button onClick={()=>setAllVersions(!allVersions)}>{allVersions?'Masquer les reprises antérieures':'Afficher toutes les reprises chargées'}</button>
+ {runError && <p role="alert">{runError}</p>}
+ {visibleRuns.map(r=><details key={r.id}><summary>#{r.id} {r.strategy_id} · {r.symbol} {r.timeframe} · {r.metrics.net_profit_pct}% · {r.params._v2?'v2':'Archive'} {r.params._original?' ← #'+r.params._original:''}</summary>{r.params._v2 && !tracking && <button onClick={()=>track({run:r,start:Math.ceil(Date.now()/1000)})}>Suivre cette stratégie</button>}
+ {r.params._v2 && <button onClick={async()=>{setVerification(v=>({...v,[r.id]:'Vérification en cours…'}));try{const result=await api.verifyLabRun(r.id);setVerification(v=>({...v,[r.id]:result.status==='match'?'Métriques et périodes identiques avec les instantanés disponibles. '+result.limitations:'Résultats différents : '+result.differences.join(', ')}))}catch(e){setVerification(v=>({...v,[r.id]:'Vérification impossible · '+String(e)}))}}}>Vérifier avec les instantanés</button>}
+ {verification[r.id] && <p role="status">{verification[r.id]}</p>}<pre>{JSON.stringify(r,null,2)}</pre></details>)}
+ {hasMore && <button onClick={loadMoreRuns} disabled={loadingRuns}>{loadingRuns?'Chargement…':'Charger les expériences précédentes'}</button>}
  </aside>}
  </>
 }

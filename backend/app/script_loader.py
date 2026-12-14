@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import logging
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ logger = logging.getLogger(__name__)
 class LoadedScript:
     def __init__(self, path: Path, kind: str, module: ModuleType) -> None:
         self.path = path
+        self.loaded_digest = hashlib.sha256(path.read_bytes()).hexdigest()
         self.kind = kind  # "indicator" | "strategy"
         self.module = module
         self.id: str = getattr(module, "ID", path.stem)
@@ -54,14 +56,20 @@ class ScriptRegistry:
         if path.name.startswith("_") or path.suffix != ".py":
             return None
         try:
+            source = path.read_bytes()
+            digest_before = hashlib.sha256(source).hexdigest()
             mod_name = f"user_scripts.{kind}.{path.stem}"
             spec = importlib.util.spec_from_file_location(mod_name, str(path))
             if spec is None or spec.loader is None:
                 return None
             module = importlib.util.module_from_spec(spec)
             sys.modules[mod_name] = module
-            spec.loader.exec_module(module)
-            return LoadedScript(path, kind, module)
+            # Execute exactly the bytes whose digest is recorded, bypassing stale .pyc files.
+            exec(compile(source, str(path), "exec"), module.__dict__)
+            loaded = LoadedScript(path, kind, module)
+            if loaded.loaded_digest != digest_before:
+                raise ValueError(f"Le script a changé pendant son chargement : {path.name}")
+            return loaded
         except Exception as exc:
             logger.error("Failed loading %s script %s: %s", kind, path.name, exc)
             return None
@@ -95,25 +103,31 @@ class ScriptRegistry:
     def get_indicator(self, script_id: str) -> LoadedScript | None:
         if not self._indicators:
             self.reload_all()
-        script = self._indicators.get(script_id)
-        # Auto-reload if file modified on disk
-        if script and script.path.exists() and script.path.stat().st_mtime > script.mtime:
-            reloaded = self._load_file(script.path, "indicator")
-            if reloaded:
-                self._indicators[script_id] = reloaded
-                return reloaded
-        return script
+        return self._get_current(self._indicators, script_id, "indicator")
 
     def get_strategy(self, script_id: str) -> LoadedScript | None:
         if not self._strategies:
             self.reload_all()
-        script = self._strategies.get(script_id)
-        if script and script.path.exists() and script.path.stat().st_mtime > script.mtime:
-            reloaded = self._load_file(script.path, "strategy")
-            if reloaded:
-                self._strategies[script_id] = reloaded
+        return self._get_current(self._strategies, script_id, "strategy")
+
+    def _get_current(self, scripts: dict[str, LoadedScript], script_id: str, kind: str) -> LoadedScript | None:
+        script = scripts.get(script_id)
+        if not script:
+            return None
+        try:
+            digest = hashlib.sha256(script.path.read_bytes()).hexdigest()
+        except OSError:
+            scripts.pop(script_id, None)
+            return None
+        if digest == script.loaded_digest:
+            return script
+        reloaded = self._load_file(script.path, kind)
+        scripts.pop(script_id, None)
+        if reloaded:
+            scripts[reloaded.id] = reloaded
+            if reloaded.id == script_id:
                 return reloaded
-        return script
+        return None
 
 
 registry = ScriptRegistry()

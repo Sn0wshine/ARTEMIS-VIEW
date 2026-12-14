@@ -41,10 +41,10 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 ### 3. Consolider les expériences et la migration
 
-- [ ] Tester la reprise après interruption, l'absence de doublons et les erreurs de données ou de scripts manquants.
-- [ ] Contrôler les 54 nouvelles simulations et leurs substitutions, sans les qualifier de reproductions exactes.
+- [x] Tester la reprise après interruption, l'absence de doublons et les erreurs de données ou de scripts manquants sur des cas automatisés et sur les archives locales.
+- [x] Contrôler les 54 nouvelles simulations et leurs substitutions, sans les qualifier de reproductions exactes des archives initiales. Les 54 simulations au nouveau format ont retrouvé leurs métriques à partir de leurs instantanés dans l'environnement courant.
 - [ ] Définir les dépendances nécessaires pour rejouer une expérience, puis vérifier une restauration depuis les instantanés conservés.
-- [ ] Documenter sauvegarde et restauration de SQLite, des données, des scripts et des instantanés.
+- [x] Documenter sauvegarde et restauration de SQLite, des données, des scripts et des instantanés.
 
 **Critère de passage** : une sauvegarde restaurée conserve les archives et permet de vérifier les expériences pour lesquelles toutes les dépendances sont disponibles.
 
@@ -76,6 +76,6 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 Sur la branche en cours, les tests automatisés couvrent notamment les inversions, gaps, frais, glissement et données invalides, ainsi que les clôtures mensuelles et les limites temporelles appliquées au cache. Le Wizard est testé sur des données synthétiques en modes long, short et mixte avec un filtre 4 h, et les performances d'un candidat sont comparées à celles de son script exporté. Les onze filtres HTF sont comparés aux masques de découverte et les cinq profils de risque imposés sont contrôlés. Un scénario multi-actifs compare les résultats à une simulation indépendante. Des tests modifient la période finale en 1 h et en 4 h et vérifient que le classement reste inchangé. La compilation du frontend a réussi. Des essais dans le navigateur ont couvert les paramètres de risque du laboratoire, le replay et l'affichage de la bibliothèque.
 
-Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus. Il reste notamment à vérifier davantage de filtres et de profils de risque du Wizard, les calendriers de marché, les combinaisons multi-actifs et le parcours complet dans l'interface après sauvegarde puis réutilisation d'une stratégie exportée.
+Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus. Un test sauvegarde et restaure une base et ses scripts, puis rejoue une expérience synthétique. Il reste notamment à vérifier les dépendances externes des stratégies, davantage de filtres et de profils de risque du Wizard, les calendriers de marché, les combinaisons multi-actifs et le parcours complet dans l'interface après sauvegarde puis réutilisation d'une stratégie exportée.
 
-Sur la machine examinée, une sauvegarde de la base avant reprise a été créée dans `data/pre-v2.sqlite`. Les 54 stratégies exploitables ont été relancées après les corrections du moteur et associées à leurs archives. Un second passage ne relance pas ces 54 simulations et signale toujours les trois scripts manquants. Les résultats locaux et les instantanés ne sont pas publiés dans GitHub.
+Sur la machine examinée, des sauvegardes de la base avant reprise ont été créées dans `data/pre-v2.sqlite` et `data/pre-experiences-20261213.sqlite`. Les 54 stratégies exploitables ont été relancées avec le nouveau format et associées à leurs archives. Un second passage ne relance pas ces 54 simulations et signale toujours les trois scripts manquants. Les résultats locaux et les instantanés ne sont pas publiés dans GitHub.

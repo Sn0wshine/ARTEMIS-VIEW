@@ -22,6 +22,7 @@ from .db import (
     delete_drawing,
     delete_watchlist_item,
     get_best_runs_by_strategy,
+    get_backtest_run,
     get_history_stats,
     get_watchlist,
     init_db,
@@ -529,13 +530,14 @@ def list_indicators_endpoint():
 
 @app.get("/api/scripts/strategies")
 def list_strategies_endpoint():
-    import hashlib
-    strategies = registry.list_strategies()
-    scripts = {s["id"]: hashlib.sha256(registry.get_strategy(s["id"]).path.read_bytes()).hexdigest()
-               for s in strategies}
-    best_map = get_best_runs_by_strategy(components=experiments.current_components(), scripts=scripts)
+    loaded = [registry.get_strategy(s["id"]) for s in registry.list_strategies()]
+    loaded = [script for script in loaded if script is not None]
+    scripts = {script.id: script.loaded_digest for script in loaded}
+    best_map = get_best_runs_by_strategy(components=experiments.current_components(), scripts=scripts,
+                                         environment=experiments.runtime_environment(), script_tree=experiments.script_tree())
     strategies = []
-    for s in registry.list_strategies():
+    for script in loaded:
+        s = script.to_metadata()
         b = best_map.get(s["id"])
         strategies.append(
             {
@@ -685,6 +687,10 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
     script = registry.get_strategy(payload.strategy_id)
     if not script:
         raise HTTPException(status_code=404, detail=f"Strategy '{payload.strategy_id}' not found")
+    expected_components = experiments.current_components() if payload.save_run else None
+    expected_environment = experiments.runtime_environment() if payload.save_run else None
+    expected_script = script.loaded_digest if payload.save_run else None
+    expected_tree = experiments.script_tree() if payload.save_run else None
     prov = payload.provider or infer_provider(payload.symbol)
     eff_limit = 1_000_000 if (payload.limit is None or payload.limit <= 0) else payload.limit
     candles = load_candles(payload.symbol, prov, normalize_timeframe(payload.timeframe), limit=eff_limit)
@@ -755,13 +761,17 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
     run_id = None
     if payload.save_run:
         try:
-            meta = experiments.snapshot(script, df, ctx, payload, prov, locals().get("htf_df"))
+            meta = experiments.snapshot(script, df, ctx, payload, prov, locals().get("htf_df"),
+                                        expected_script=expected_script, expected_components=expected_components,
+                                        expected_environment=expected_environment, expected_tree=expected_tree)
+            meta["filter_from_cache"] = locals().get("htf_df") is not None
             meta.update(changes=changes, split=bt.get("split"))
+            migration = {"_migration_key": experiments.migration_key(original, meta)} if original is not None else {}
             run_id = save_backtest_run(
                 strategy_id=script.id,
                 symbol=payload.symbol,
                 timeframe=payload.timeframe,
-                params={**resolved, "_v2": meta, "_original": original, "train_pct": payload.train_pct, "fill_on": payload.fill_on},
+                params={**resolved, "_v2": meta, "_original": original, **migration, "train_pct": payload.train_pct, "fill_on": payload.fill_on},
                 metrics=bt["metrics"],
             )
         except Exception as exc:
@@ -780,8 +790,23 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
 
 # --- Labo (Saved Runs Comparator, Optimizer, Local Ollama AI) ---
 @app.get("/api/lab/runs")
-def lab_list_runs_endpoint(limit: int = Query(100, ge=1, le=500)):
-    return {"runs": list_backtest_runs(limit=limit)}
+def lab_list_runs_endpoint(limit: int = Query(100, ge=1, le=500), before_id: int | None = Query(None, ge=1)):
+    return {"runs": list_backtest_runs(limit=limit, before_id=before_id)}
+
+
+@app.post("/api/lab/runs/{run_id}/verify")
+def verify_lab_run(run_id: int):
+    return _run_worker(_verify_lab_run_worker, run_id, 300)
+
+
+def _verify_lab_run_worker(run_id: int):
+    run = get_backtest_run(run_id)
+    if run is None:
+        raise HTTPException(404, "Expérience introuvable")
+    try:
+        return experiments.verify_run(run, registry)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @app.delete("/api/lab/runs/{run_id}")

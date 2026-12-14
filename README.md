@@ -25,7 +25,18 @@ Le terminal écoute sur localhost:5173. L’API utilise 127.0.0.1:8000. Fermer l
 
 ## Archives et sauvegarde
 
-Sauvegarder le dossier data et les scripts avant une migration, services arrêtés. Dans l’Atelier, « Reprendre » traite les archives qui n'ont pas encore été simulées avec les versions actuelles du moteur et du script. L’annulation intervient entre deux simulations. Les anciens résultats restent disponibles. Les simulations reprises utilisent les réglages actuels quand un paramètre manque. Les empreintes identifient les fichiers compressés stockés dans data/snapshots. Conserver la base SQLite et ce dossier ensemble. Les données de marché, les rapports locaux et les instantanés sont exclus du dépôt.
+Arrêter l'application avant de créer une sauvegarde cohérente des fichiers et de la base. Choisir un nouveau nom d'archive hors des dossiers `data` et `scripts`.
+
+```powershell
+backend/.venv/Scripts/python.exe backend/backup.py create .\sauvegarde-artemis.zip
+backend/.venv/Scripts/python.exe backend/backup.py restore .\sauvegarde-artemis.zip .\restauration-artemis
+```
+
+La création utilise l'API de sauvegarde SQLite. L'archive contient la base, les autres fichiers de `data`, les instantanés et les scripts. La restauration vérifie les empreintes et l'intégrité de la base, puis crée un **nouveau dossier** contenant `data` et `scripts`. Elle refuse d'écraser une archive ou un dossier existant. Examiner ce dossier avant de l'utiliser avec l'application. Conserver une copie de l'installation et des données existantes avant tout remplacement manuel. Le code de l'application et l'environnement Python sont à conserver ou installer séparément.
+
+Dans l’Atelier, « Reprendre » traite les archives qui n'ont pas encore été simulées avec les versions actuelles des composants, des scripts et de l'environnement. L’annulation intervient entre deux simulations. Les anciens résultats restent disponibles. Les simulations reprises utilisent les réglages actuels quand un paramètre manque et enregistrent les substitutions. Les données de marché, rapports et instantanés restent locaux et ne sont pas inclus dans GitHub.
+
+Depuis la bibliothèque, « Vérifier avec les instantanés » recalcule les métriques et le découpage d'une nouvelle expérience à partir des bougies enregistrées. La vérification exige les mêmes fichiers de l'application et des scripts, la même version de Python et les mêmes paquets installés. Un changement même sans effet sur la stratégie peut donc empêcher la vérification. Les expériences antérieures au nouveau format restent consultables, mais leurs métadonnées sont insuffisantes pour cette vérification. Les ressources externes appelées directement par un script, l'état du système et les dépendances hors du dossier des scripts ne sont pas tous capturés. Les scripts restent exécutés avec les droits de l'utilisateur.
 
 ## Contrôles de développement
 

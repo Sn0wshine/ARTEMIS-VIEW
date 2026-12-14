@@ -273,18 +273,40 @@ def test_export_preserves_risk_and_does_not_overwrite_other_risk_profiles(tmp_pa
     assert metadata["backtest_mode"] == "short_only"
 
 
+def test_loader_executes_recorded_source_even_if_mtime_and_size_match(tmp_path):
+    import os
+    from app.script_loader import ScriptRegistry
+    path = tmp_path / "same_stamp.py"
+    path.write_text('ID = "old"\n', encoding="utf-8")
+    stamp = path.stat().st_mtime_ns
+    registry = ScriptRegistry()
+    first = registry._load_file(path, "strategy")
+    assert first.id == "old"
+    registry._strategies["old"] = first
+    path.write_text('ID = "new"\n', encoding="utf-8")
+    os.utime(path, ns=(stamp, stamp))
+    assert registry.get_strategy("old") is None
+    assert registry.get_strategy("new").id == "new"
+    loaded = registry._load_file(path, "strategy")
+    assert loaded.id == "new"
+    import hashlib
+    assert loaded.loaded_digest == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def test_best_scores_do_not_mix_engine_or_script_versions(tmp_path):
     from app.db import init_db, save_backtest_run, get_best_runs_by_strategy
     database = tmp_path / "runs.db"
     init_db(database)
     def save(score, provenance):
+        provenance["environment"] = {"python": "test"}
+        provenance["script_tree"] = {"strategy.py": "same"}
         save_backtest_run("strategy", "TEST", "1h", {"_v2": provenance, "window": 5},
                           {"algo_score": score}, db_path=database)
     save(99, {"components": {"engine": "old"}, "script": "same"})
     save(98, {"components": {"engine": "new"}, "script": "old"})
     save(97, {"engine": "legacy"})
     save(42, {"components": {"engine": "new"}, "script": "same"})
-    result = get_best_runs_by_strategy(database, components={"engine": "new"}, scripts={"strategy": "same"})
+    result = get_best_runs_by_strategy(database, components={"engine": "new"}, scripts={"strategy": "same"}, environment={"python": "test"}, script_tree={"strategy.py": "same"})
     assert result["strategy"]["best_score"] == 42
     assert result["strategy"]["best_params"] == {"window": 5}
     assert get_best_runs_by_strategy(database) == {}
@@ -309,8 +331,10 @@ def test_legacy_replay_is_idempotent_per_engine_and_script(monkeypatch, tmp_path
     monkeypatch.setattr(experiments, "list_backtest_runs", lambda limit: db.list_backtest_runs(limit, database))
     version = {"engine": "one"}
     monkeypatch.setattr(experiments, "current_components", lambda: version.copy())
+    monkeypatch.setattr(experiments, "runtime_environment", lambda: {"python": "test"})
+    monkeypatch.setattr(experiments, "script_tree", lambda: {"tree": "same"})
     def replay(request, original, changes):
-        provenance = {"components": version.copy(), "script": hashlib.sha256(script_path.read_bytes()).hexdigest()}
+        provenance = {"components": version.copy(), "environment": {"python": "test"}, "script_tree": {"tree": "same"}, "script": hashlib.sha256(script_path.read_bytes()).hexdigest()}
         run = db.save_backtest_run(request.strategy_id, request.symbol, request.timeframe,
             {"_v2": provenance, "_original": original}, {}, db_path=database)
         return {"run_id": run}
@@ -330,6 +354,203 @@ def test_legacy_replay_is_idempotent_per_engine_and_script(monkeypatch, tmp_path
     import json
     report = json.loads((tmp_path / "snapshots" / "migration.json").read_text(encoding="utf-8"))
     assert report["status"] == "done" and report["done"] == 1
+
+
+def test_legacy_replay_resumes_after_cancellation(monkeypatch, tmp_path):
+    import hashlib
+    from types import SimpleNamespace
+    from app import db, experiments, main
+    database = tmp_path / "runs.db"
+    db.init_db(database)
+    with db.get_db(database) as conn:
+        conn.execute("INSERT INTO candles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     ("TEST", "yahoo", "1h", 1700000000, 100, 101, 99, 100, 1))
+    for _ in range(2):
+        db.save_backtest_run("strategy", "TEST", "1h", {}, {}, db_path=database)
+    path = tmp_path / "strategy.py"
+    path.write_text("same strategy", encoding="utf-8")
+    script = SimpleNamespace(id="strategy", path=path, inputs=[])
+    monkeypatch.setattr(main.registry, "get_strategy", lambda _: script)
+    monkeypatch.setattr(experiments, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(experiments, "get_db", lambda: db.get_db(database))
+    monkeypatch.setattr(experiments, "list_backtest_runs", lambda limit: db.list_backtest_runs(limit, database))
+    monkeypatch.setattr(experiments, "current_components", lambda: {"engine": "same"})
+    monkeypatch.setattr(experiments, "runtime_environment", lambda: {"python": "test"})
+    monkeypatch.setattr(experiments, "script_tree", lambda: {"tree": "same"})
+    def replay(request, original, changes):
+        provenance = {"components": {"engine": "same"}, "environment": {"python": "test"}, "script_tree": {"tree": "same"},
+                      "script": hashlib.sha256(path.read_bytes()).hexdigest()}
+        run = db.save_backtest_run(request.strategy_id, request.symbol, request.timeframe,
+            {"_v2": provenance, "_original": original}, {}, db_path=database)
+        if len(db.list_backtest_runs(-1, database)) == 3:
+            experiments.stop.set()
+        return {"run_id": run}
+    monkeypatch.setattr(main, "run_backtest_endpoint", replay)
+    experiments.stop.clear()
+    experiments.migrate()
+    assert experiments.state["status"] == "cancelled" and experiments.state["done"] == 1
+    experiments.stop.clear()
+    experiments.migrate()
+    assert experiments.state["status"] == "done" and experiments.state["done"] == 1
+    assert len(db.list_backtest_runs(-1, database)) == 4
+
+
+def test_concurrent_migration_records_use_one_row(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from app import db
+    database = tmp_path / "runs.db"
+    db.init_db(database)
+    def insert(_):
+        return db.save_backtest_run("strategy", "TEST", "1h", {"_migration_key": "same"}, {}, database)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        identifiers = list(pool.map(insert, range(4)))
+    assert len(set(identifiers)) == 1
+    assert len(db.list_backtest_runs(-1, database)) == 1
+
+
+def test_experiment_pages_preserve_older_archives_without_duplicates(tmp_path):
+    from app import db
+    database = tmp_path / "runs.db"
+    db.init_db(database)
+    ids = [db.save_backtest_run("strategy", "TEST", "1h", {}, {}, database) for _ in range(7)]
+    first = db.list_backtest_runs(3, database)
+    second = db.list_backtest_runs(3, database, before_id=first[-1]["id"])
+    third = db.list_backtest_runs(3, database, before_id=second[-1]["id"])
+    assert [r["id"] for r in first + second + third] == list(reversed(ids))
+
+
+def test_saved_experiment_replays_snapshots_and_detects_corruption(monkeypatch, tmp_path):
+    import importlib.util
+    from types import SimpleNamespace
+    from app import experiments, main
+    from app.script_loader import LoadedScript
+    from app.script_sdk import ScriptContext
+    monkeypatch.setattr(experiments, "DATA_DIR", tmp_path)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    monkeypatch.setattr(experiments, "SCRIPTS_DIR", scripts)
+    path = scripts / "strategy.py"
+    path.write_text('ID = "snapshot_test"\nINPUTS = []\n'
+                    'def generate_signals(ctx):\n'
+                    '    return {"long_entry": ctx.security("4h", lambda d: d["close"]) > 99}\n', encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("snapshot_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    script = LoadedScript(path, "strategy", module)
+    base = bars(100)
+    higher = lab._resample_df_to_htf(base, "4h")
+    ctx = ScriptContext(base, "TEST", "yahoo", "1h", {}, mtf_cache={"4h": higher})
+    request = main.BacktestRunRequest(strategy_id="snapshot_test", symbol="TEST", provider="yahoo", timeframe="1h")
+    calculated = lab.run_backtest_with_split(base, script.module.generate_signals(ctx), BacktestConfig(
+        initial_capital=request.initial_capital, fee_pct=request.fee_pct, slippage_pct=request.slippage_pct,
+        fill_on=request.fill_on, allow_short=request.allow_short), train_pct=request.train_pct)
+    meta = experiments.snapshot(script, base, ctx, request, "yahoo")
+    meta.update(split=calculated["split"], filter_from_cache=False)
+    run = {"id": 1, "strategy_id": script.id, "symbol": "TEST", "timeframe": "1h",
+           "params": {"_v2": meta}, "metrics": calculated["metrics"]}
+    registry = SimpleNamespace(get_strategy=lambda _: script)
+    result = experiments.verify_run(run, registry)
+    assert result["status"] == "match" and not result["differences"]
+    with (tmp_path / "snapshots" / (meta["data"]["4h"] + ".gz")).open("wb") as target:
+        target.write(b"corrupt")
+    with pytest.raises(ValueError, match="illisible|corrompu"):
+        experiments.verify_run(run, registry)
+
+
+def test_saved_experiment_rejects_missing_or_changed_environment():
+    from app import experiments
+    from types import SimpleNamespace
+    with pytest.raises(ValueError, match="incomplets"):
+        experiments.verify_run({"params": {"_v2": {}}}, SimpleNamespace())
+    with pytest.raises(ValueError, match="dépendances"):
+        experiments.verify_run({"params": {"_v2": {"snapshot_format": 2,
+            "components": experiments.current_components(), "environment": {}}}}, SimpleNamespace())
+
+
+def test_verify_api_reports_missing_experience_and_incomplete_snapshot(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    monkeypatch.setattr(main, "_run_worker", lambda fn, payload, timeout: fn(payload))
+    monkeypatch.setattr(main, "get_backtest_run", lambda _: None)
+    client = TestClient(main.app)
+    assert client.post("/api/lab/runs/123/verify").status_code == 404
+    monkeypatch.setattr(main, "get_backtest_run", lambda _: {"params": {"_v2": {}}})
+    result = client.post("/api/lab/runs/123/verify")
+    assert result.status_code == 409
+    assert "incomplets" in result.json()["detail"]
+
+
+def test_backup_restore_preserves_experiment_and_replays(monkeypatch, tmp_path):
+    import importlib.util
+    from types import SimpleNamespace
+    from app import db, experiments, main
+    from app.backup import create_backup, restore_backup
+    from app.script_loader import LoadedScript
+    from app.script_sdk import ScriptContext
+    root = tmp_path / "source"
+    data = root / "data"
+    scripts = root / "scripts" / "strategies"
+    data.mkdir(parents=True)
+    scripts.mkdir(parents=True)
+    db.init_db(data / "tradingview.db")
+    path = scripts / "strategy.py"
+    path.write_text('ID = "backup_test"\nINPUTS = []\n'
+                    'def generate_signals(ctx):\n    return {"long_entry": ctx.close > 99}\n', encoding="utf-8")
+    def load_script(file):
+        spec = importlib.util.spec_from_file_location("backup_strategy", file)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return LoadedScript(file, "strategy", module)
+    script = load_script(path)
+    monkeypatch.setattr(experiments, "DATA_DIR", data)
+    monkeypatch.setattr(experiments, "SCRIPTS_DIR", root / "scripts")
+    frame = bars(100)
+    ctx = ScriptContext(frame, "TEST", "yahoo", "1h", {})
+    request = main.BacktestRunRequest(strategy_id=script.id, symbol="TEST", provider="yahoo", timeframe="1h")
+    bt = lab.run_backtest_with_split(frame, script.module.generate_signals(ctx), BacktestConfig(), train_pct=70)
+    meta = experiments.snapshot(script, frame, ctx, request, "yahoo")
+    meta.update(split=bt["split"], filter_from_cache=False)
+    run_id = db.save_backtest_run(script.id, "TEST", "1h", {"_v2": meta}, bt["metrics"], data / "tradingview.db")
+    archive = tmp_path / "backup.zip"
+    create_backup(root, archive)
+    restored = tmp_path / "restored"
+    restore_backup(archive, restored)
+    result = db.get_backtest_run(run_id, restored / "data" / "tradingview.db")
+    monkeypatch.setattr(experiments, "DATA_DIR", restored / "data")
+    monkeypatch.setattr(experiments, "SCRIPTS_DIR", restored / "scripts")
+    restored_script = load_script(restored / "scripts" / "strategies" / "strategy.py")
+    verified = experiments.verify_run(result, SimpleNamespace(get_strategy=lambda _: restored_script))
+    assert verified["status"] == "match"
+    with pytest.raises(FileExistsError):
+        restore_backup(archive, restored)
+
+
+def test_backup_restore_rejects_dangerous_paths(tmp_path):
+    import json, zipfile
+    from app.backup import restore_backup
+    archive = tmp_path / "bad.zip"
+    manifest = {"format": 1, "files": {"data/../../escape": "bad", "data/tradingview.db": "bad"}}
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("manifest.json", json.dumps(manifest))
+        z.writestr("data/tradingview.db", b"database")
+        z.writestr("data/../../escape", b"bad")
+    with pytest.raises(ValueError, match="Chemin dangereux"):
+        restore_backup(archive, tmp_path / "target")
+    assert not (tmp_path / "escape").exists()
+
+
+def test_legacy_invalid_inputs_are_reported_and_do_not_block_other_values():
+    from app.experiments import resolve_legacy_inputs
+    from app.script_sdk import Input
+    schema = [Input("period", "Période", "int", 20, min=2, max=50),
+              Input("threshold", "Seuil", "float", 1.5, min=0, max=5),
+              Input("mode", "Mode", "select", "a", options=["a", "b"]),
+              Input("missing", "Absent", "int", 10)]
+    values, missing, replaced = resolve_legacy_inputs(schema,
+        {"period": "invalid", "threshold": float("nan"), "mode": "unknown"})
+    assert values == {"period": 20, "threshold": 1.5, "mode": "a", "missing": 10}
+    assert missing == ["missing"]
+    assert set(replaced) == {"period", "threshold", "mode"}
 
 
 def test_optimizer_receives_risk_configuration(monkeypatch):

@@ -80,6 +80,9 @@ def init_db(db_path: Path = DB_PATH) -> None:
                 metrics_json TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_backtest_migration_key
+                ON backtest_runs (json_extract(params_json, '$._migration_key'))
+                WHERE json_valid(params_json) AND json_extract(params_json, '$._migration_key') IS NOT NULL;
             """
         )
 
@@ -349,26 +352,39 @@ def save_backtest_run(
 ) -> int:
     now = datetime.now(timezone.utc).isoformat()
     with get_db(db_path) as conn:
-        cur = conn.execute(
-            """
-            INSERT INTO backtest_runs (strategy_id, symbol, timeframe, params_json, metrics_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (strategy_id, symbol, timeframe, json.dumps(params), json.dumps(metrics), now),
-        )
+        try:
+            cur = conn.execute(
+                """
+                INSERT INTO backtest_runs (strategy_id, symbol, timeframe, params_json, metrics_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (strategy_id, symbol, timeframe, json.dumps(params), json.dumps(metrics), now),
+            )
+        except sqlite3.IntegrityError:
+            key = params.get("_migration_key")
+            if not key:
+                raise
+            existing = conn.execute(
+                "SELECT id FROM backtest_runs WHERE json_valid(params_json) AND json_extract(params_json, '$._migration_key') = ?",
+                (key,),
+            ).fetchone()
+            if existing is None:
+                raise
+            return int(existing["id"])
         return int(cur.lastrowid)
 
 
-def list_backtest_runs(limit: int = 100, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+def list_backtest_runs(limit: int = 100, db_path: Path = DB_PATH, *, before_id: int | None = None) -> list[dict[str, Any]]:
     with get_db(db_path) as conn:
         cur = conn.execute(
             """
             SELECT id, strategy_id, symbol, timeframe, params_json, metrics_json, created_at
             FROM backtest_runs
+            WHERE (? IS NULL OR id < ?)
             ORDER BY id DESC
             LIMIT ?
             """,
-            (limit,),
+            (before_id, before_id, limit),
         )
         return [
             {
@@ -389,8 +405,20 @@ def delete_backtest_run(run_id: int, db_path: Path = DB_PATH) -> None:
         conn.execute("DELETE FROM backtest_runs WHERE id = ?", (int(run_id),))
 
 
+def get_backtest_run(run_id: int, db_path: Path = DB_PATH) -> dict[str, Any] | None:
+    with get_db(db_path) as conn:
+        row = conn.execute("SELECT * FROM backtest_runs WHERE id = ?", (int(run_id),)).fetchone()
+    if row is None:
+        return None
+    return {"id": int(row["id"]), "strategy_id": row["strategy_id"], "symbol": row["symbol"],
+            "timeframe": row["timeframe"], "params": json.loads(row["params_json"]),
+            "metrics": json.loads(row["metrics_json"]), "created_at": row["created_at"]}
+
+
 def get_best_runs_by_strategy(db_path: Path = DB_PATH, *, components: dict[str, str] | None = None,
-                              scripts: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
+                              scripts: dict[str, str] | None = None,
+                              environment: dict[str, Any] | None = None,
+                              script_tree: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
     """Return best recorded algo_score and params per strategy_id from SQLite."""
     best: dict[str, dict[str, Any]] = {}
     with get_db(db_path) as conn:
@@ -405,12 +433,16 @@ def get_best_runs_by_strategy(db_path: Path = DB_PATH, *, components: dict[str, 
             except Exception:
                 continue
             provenance = params.get("_v2")
-            if not isinstance(provenance, dict) or components is None or scripts is None:
+            if not isinstance(provenance, dict) or components is None or scripts is None or environment is None or script_tree is None:
                 continue
-            if provenance.get("components") != components or provenance.get("script") != scripts.get(sid):
+            if (provenance.get("components") != components or provenance.get("script") != scripts.get(sid)
+                    or provenance.get("environment") != environment):
+                continue
+            if provenance.get("script_tree") != script_tree:
                 continue
             params.pop("_v2")
             params.pop("_original", None)
+            params.pop("_migration_key", None)
             score = metrics.get("algo_score")
             if score is None:
                 # Fallback computation for older runs

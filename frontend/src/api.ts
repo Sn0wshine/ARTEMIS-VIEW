@@ -231,8 +231,16 @@ export const api = {
     });
   },
 
-  listLabRuns(limit = 100) {
-    return jsonFetch<{ runs: LabRun[] }>(`/api/lab/runs?limit=${limit}`);
+  listLabRuns(limit = 100, beforeId?: number) {
+    const params = new URLSearchParams({limit: String(limit)});
+    if (beforeId !== undefined) params.set('before_id', String(beforeId));
+    return jsonFetch<{ runs: LabRun[] }>(`/api/lab/runs?${params}`);
+  },
+
+  verifyLabRun(runId: number) {
+    return jsonFetch<{id: number; status: 'match' | 'different'; differences: string[]; limitations: string}>(
+      `/api/lab/runs/${runId}/verify`, {method: 'POST'}
+    );
   },
 
   deleteLabRun(runId: number) {
