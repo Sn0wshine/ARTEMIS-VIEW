@@ -63,4 +63,6 @@ Cette version modifie le calcul des performances et le classement des stratégie
 
 ## Mise à jour
 
+- Ajout d'un guide de sécurité décrivant l'exécution actuelle des scripts Python et les travaux d'isolation Windows restant à réaliser.
+
 Redémarrer le backend et le frontend ensemble. Les données et instantanés restent locaux. Voir le [guide de démarrage](README.md) pour les commandes, les limites et la reprise.

@@ -82,6 +82,8 @@ Des lectures secondaires hebdomadaires ont déclenché des rejets de `startTime`
 - [ ] Documenter les droits et limites de l'isolation, les scripts de confiance et les fonctions qui restent dans le processus principal.
 - [ ] Compléter les guides d'installation, d'utilisation, de scripts, de données, de backtest et de dépannage. Mettre à jour le changelog selon le résultat des vérifications.
 
+Première étape : le [guide de sécurité](SECURITY.md) décrit le chargement des scripts dans le serveur principal, les droits des processus de calcul et les points à couvrir par une future isolation Windows. Aucun mécanisme d'isolation n'a encore été validé. La solution devra aussi prendre en charge les chemins d'exécution du laboratoire et l'arrêt effectif des calculs expirés.
+
 **Critère de passage** : contrôle de l'isolation par des tests adaptés et documentation permettant d'installer, d'utiliser et de restaurer l'application.
 
 ### 6. Valider et publier

@@ -15,6 +15,8 @@ npm.cmd --prefix frontend ci
 
 Le terminal écoute sur localhost:5173. L’API utilise 127.0.0.1:8000. Fermer les anciennes instances avant la mise à jour. La barre du terminal doit afficher « API OK ». Conserver les services sur la machine locale. Les scripts Python sont des programmes exécutés avec les droits du compte. Installer uniquement des scripts de confiance.
 
+Le [guide de sécurité des scripts](SECURITY.md) détaille les moments où leur code est exécuté, les droits actuels et les exigences d'isolation encore à réaliser.
+
 ## Utilisation
 
 - **Ctrl+K** ouvre l’Atelier. Enregistrer un profil pour retrouver le marché, la période, les indicateurs et leur visibilité. Restaurer un profil recharge la page.
