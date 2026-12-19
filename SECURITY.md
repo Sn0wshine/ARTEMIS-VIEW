@@ -6,6 +6,8 @@ Les indicateurs et stratégies Python s’exécutent dans un processus Windows A
 
 Les appels existants de `script.module.calculate`, `generate_signals` et `compute_artemis_core` sont conservés par une façade. Elle transmet le script, le contexte de bougies, les entrées et les unités secondaires nécessaires à un processus neuf, puis reconstruit les séries pandas et les tracés dans le serveur. Le serveur vérifie l’empreinte du script avant l’envoi.
 
+La même façade couvre les calculs des indicateurs du terminal, les signaux des stratégies et des backtests, les recalculs d’expériences, le scanner et les voies du laboratoire (découverte, optimisation, variantes, analyses multi-unités de temps et multi-actifs, Walk-Forward et évaluation finale du Wizard). Le code produit par le Wizard est exécuté par `sandbox.execute_source`. La lecture de métadonnées non littérales utilise également l’exécuteur. Les appels à `compile` lors de la sauvegarde d’un script ou de la génération d’une stratégie vérifient seulement la syntaxe ; ils n’exécutent pas le code. Le chargement de l’indicateur Artemis appelé par une stratégie générée se fait depuis le worker déjà isolé.
+
 ## Permissions et limites
 
 - Le profil AppContainer est créé sans capacité réseau. Le processus reçoit un environnement réduit, sans les variables d’environnement du serveur ni ses secrets.
@@ -21,13 +23,13 @@ Le runtime est copié au premier appel isolé de chaque démarrage du serveur. C
 
 ## Vérification Windows
 
-Vérification faite sur Windows 10 build 19045 avec Python 3.14.6. `backend/sandbox_integration.py` contrôle les 25 indicateurs et 20 stratégies du registre, le calcul EMA et ses deux tracés, Buy & Hold et ses quatre séries, un indicateur multi-unités de temps et une stratégie réelle générée par le Wizard. Les contrôles AppContainer ont refusé la lecture et l’écriture d’un fichier temporaire, la lecture et l’écriture dans le workspace, l’écriture dans le runtime, une connexion à un port local témoin, la création d’un processus enfant et la transmission d’une variable témoin du serveur. Un dépassement de quota d’échange simulé a tué le worker et nettoyé ses fichiers. Une boucle infinie a été arrêtée avec un délai de 1,5 s.
+Vérification faite sur Windows 10 build 19045 avec Python 3.14.6. `backend/sandbox_integration.py` contrôle les 25 indicateurs et 20 stratégies du registre, le calcul EMA et ses deux tracés, Buy & Hold et ses séries de signaux, un indicateur multi-unités de temps et une stratégie réelle générée par le Wizard. Les contrôles AppContainer ont refusé la lecture et l’écriture d’un fichier temporaire, la lecture et l’écriture dans le workspace, l’écriture dans le runtime, une connexion à un port local témoin, la création d’un processus enfant et la transmission d’une variable témoin du serveur. Un dépassement de quota d’échange simulé a tué le worker et nettoyé ses fichiers. Une boucle infinie a été arrêtée avec un délai de 1,5 s.
 
-Le probe bas niveau `backend/sandbox_probe.py` a également démarré NumPy et pandas dans AppContainer, exécuté un indicateur et une stratégie avec le SDK, vérifié l’isolement du système et confirmé l’arrêt d’une boucle infinie. La suite `backend/tests/test_engine.py` et `backend/tests/test_v2.py` a passé 77 tests. Elle doit être lancée avec un dossier temporaire sous le workspace si le runner ne peut pas lire le dossier temporaire Windows par défaut :
+Le probe bas niveau `backend/sandbox_probe.py` démarre NumPy et pandas dans AppContainer et peut servir au diagnostic ciblé. Lors du dernier contrôle complet, les **93 tests backend ont passé avec 4 avertissements et aucun échec** en 473,72 s. Le test d’intégration AppContainer a passé séparément. Sur cette machine, le runner devait être lancé en contexte autorisé pour créer un profil AppContainer. Pour reproduire les contrôles :
 
 ```powershell
 cd backend
-.\.venv\Scripts\pytest.exe tests/test_engine.py tests/test_v2.py -q --basetemp='.pytest-appcontainer'
+.\.venv\Scripts\python.exe -m pytest -q --basetemp='.pytest-appcontainer'
 .\.venv\Scripts\python.exe sandbox_integration.py
 .\.venv\Scripts\python.exe sandbox_probe.py
 ```

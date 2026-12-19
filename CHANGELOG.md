@@ -4,6 +4,10 @@ La version 2.0 n'est pas encore publiée. Les éléments ci-dessous décrivent l
 
 Cette version modifie le calcul des performances et le classement des stratégies. Les résultats historiques restent consultables. Comparer les simulations à configuration et période équivalentes.
 
+## Sécurité des scripts
+
+- Sous Windows, les indicateurs, stratégies, calculs du laboratoire et scripts produits par le Wizard s’exécutent dans un processus AppContainer sans réseau, avec des droits de fichiers, une mémoire, un délai et un espace temporaire limités. La validation sur la machine de développement et les limites sont décrites dans [SECURITY.md](SECURITY.md).
+
 ## Moteur de simulation
 
 - Refus des données OHLC non finies ou incohérentes, des horodatages dupliqués ou désordonnés, des signaux de longueur incorrecte et des frais ou tailles invalides.
