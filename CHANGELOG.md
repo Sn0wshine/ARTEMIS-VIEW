@@ -51,12 +51,14 @@ Cette version modifie le calcul des performances et le classement des stratégie
 - Enregistrement des profils dans l’Atelier. La restauration s’applique après la sauvegarde automatique de l’ancienne page, ce qui évite que celle-ci rétablisse l’actif et la période précédents.
 - Réutilisation des séries d’indicateurs du graphique quand un résultat change. Les séries inchangées gardent leurs données, et les tracés masqués ou retirés sont supprimés.
 - Messages d’erreur d’historique lisibles et état visible pour le graphique de comparaison. Le graphique principal revient au cours récent quand l’historique initial rejoint les premières bougies du flux.
+- Banc de mesure du graphique étendu à quatre et huit sous-panneaux. Il relève séparément le coût d’une mise à jour sur le graphique principal et dans un sous-panneau.
 
 ## Simulation prospective
 
 - Portefeuille manuel local avec comptes distincts par devise de cotation, capital initial réglable avant la première transaction, frais de 0,1 %, achats et ventes fictifs et journal. Les anciennes transactions sans devise restent visibles séparément, sans conversion implicite.
 - Suivi d’une stratégie v2 à la fois sur les nouvelles clôtures, comparaison des rendements historique et prospectif, position ouverte et transactions. Aucun envoi d’ordre à un courtier.
 - Le suivi vérifie la configuration et les empreintes de l'expérience de référence avant et après le calcul ; une modification bloque le suivi jusqu'à un nouveau backtest de référence. Les anciens formats demeurent consultables.
+- Parcours prospectif vérifié sur les clôtures Binance de BTC/USDT en une minute : entrée, sortie, journal avec frais, reprise après rechargement et refus explicite après modification du script de référence.
 - Fonctionnalités IA inchangées.
 
 ## Mise à jour

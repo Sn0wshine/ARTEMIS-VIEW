@@ -52,12 +52,27 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 - [x] Tester les changements d'actif et de période, la reconnexion, les profils, les indicateurs multiples et le mode clôtures. Parcours navigateur sur un flux contrôlé et graphique testé avec 24 courbes.
 - [x] Vérifier le replay et la synchronisation des graphiques, notamment au changement de plage et d'actif. Avance pas à pas, glissement depuis chaque graphique, puis changement de marché et d'unité.
-- [ ] Tester les alertes, le portefeuille fictif, les frais, le suivi prospectif, les redémarrages et les erreurs de données.
-- [ ] Mesurer chargement, réactivité et mémoire avec de longs historiques et de nombreux indicateurs. Définir et corriger les limites observées.
+- [x] Tester les alertes, le portefeuille fictif, les frais, le suivi prospectif, les redémarrages et les erreurs de données.
+- [x] Mesurer chargement, réactivité et mémoire avec de longs historiques et de nombreux indicateurs. Corriger la reconstruction des tracés du graphique principal et documenter le coût restant des sous-panneaux.
 
-La validation navigateur a utilisé une copie de `d9c4365` avec les correctifs du lot, une base neuve et un flux déterministe. Une alerte a été déclenchée et la reconnexion observée. Un achat puis une vente fictifs de 100 USDT ont ramené le compte de 10 000 à 9 999,80 USDT après frais. Le journal a survécu au rechargement puis au redémarrage du serveur, et le compte BTC est resté distinct. Le replay désactive les transactions et une panne d'historique affiche un message lisible. Le test du suivi prospectif couvre la référence modifiée côté API. Le parcours de suivi complet avec rechargement et un flux fournisseur réel reste à vérifier. Des lectures secondaires hebdomadaires d'un indicateur sur ETH/BTC ont également déclenché des rejets de `startTime` dans les journaux Binance.
+La validation navigateur sur flux déterministe a couvert l'alerte, la reconnexion, le replay et l'affichage d'une erreur d'historique. Un achat puis une vente fictifs de 100 USDT ont ramené le compte de 10 000 à 9 999,80 USDT après frais. Le journal a survécu au rechargement et au redémarrage du serveur, et le compte BTC est resté distinct.
 
-Avec 12 indicateurs et 24 courbes dans le navigateur, la médiane de cinq mises à jour d'une courbe est passée de 171 à 21 ms sur 6 000 bougies et de 635 à environ 40–45 ms sur 20 000. Sur 20 000 bougies, l'ajout initial des tracés prenait encore environ 470–490 ms. Les mesures de tas JavaScript variaient avec le ramasse-miettes et ne permettent pas d'attribuer un gain mémoire. Le [protocole de mesure](README.md#contrôles-de-développement) permet de refaire le test. La mesure Python à 20 000 bougies donnait environ 18,5 Mo de JSON, 4,4 Mo compressés et 157 Mo d'allocations Python au pic. La mesure de bout en bout avec fournisseurs réels et plusieurs sous-panneaux reste ouverte.
+Sur une copie isolée de `204c4f7` et une base neuve, le suivi a utilisé le véritable historique et le WebSocket Binance sur BTC/USDT en 1 min. Un backtest de contrôle enregistré a servi de référence. L'Atelier a affiché l'attente de clôture puis une position fictive. Le calcul a commencé sur la première bougie admissible et les résultats ont été retrouvés après rechargement. Après modification du script de test, l'API a répondu HTTP 409, l'Atelier a affiché le motif et l'arrêt du suivi a persisté après rechargement.
+
+Un second essai a utilisé une référence dont les signaux ouvrent puis ferment une position sur deux bougies successives. La bougie en cours à l'activation a été ignorée. À la deuxième clôture admissible, l'API et le journal ont montré une transaction clôturée après une bougie de détention, 19,97 USDT de frais simulés et une position ramenée à zéro. Le contrôle en navigateur a constaté la sortie sans recharger la page.
+
+Le benchmark navigateur charge 12 indicateurs et 24 courbes. Les durées de mise à jour sont les médianes de cinq remplacements des données d'une courbe dans chaque emplacement.
+
+| Bougies | Sous-panneaux | Ajout des tracés | Jusqu'à deux images | Courbe principale | Courbe en sous-panneau |
+|---:|---:|---:|---:|---:|---:|
+| 6 000 | 4 | 191 ms | 337 ms | 18 ms | 22 ms |
+| 6 000 | 8 | 192 ms | 334 ms | 15 ms | 28 ms |
+| 20 000 | 4 | 512 ms | 917 ms | 39 ms | 72 ms |
+| 20 000 | 8 | 618 ms | 982 ms | 40 ms | 72 ms |
+
+À 20 000 bougies et huit sous-panneaux, le navigateur a indiqué 380 Mo de tas JavaScript après l'ajout des tracés et 463 Mo après les mises à jour sur cet essai. Ces instantanés varient avec le ramasse-miettes et ne donnent ni le pic du navigateur ni un budget garanti. À historique égal, une mise à jour en sous-panneau restait plus coûteuse qu'une mise à jour sur le graphique principal. Le [protocole de mesure](README.md#contrôles-de-développement) permet de refaire les essais. Sur 20 000 bougies, le benchmark Python précédent a mesuré environ 18,5 Mo de JSON, 4,4 Mo compressés et 157 Mo d'allocations Python au pic.
+
+Des lectures secondaires hebdomadaires ont déclenché des rejets de `startTime` chez Binance sur ETH/BTC lors du lot précédent et sur BTC/USDT lors de cet essai. Ces rejets concernent les données hebdomadaires de l'indicateur affiché, tandis que le suivi prospectif vérifié utilisait les clôtures en 1 min.
 
 **Critère de passage** : parcours quotidiens validés avec données disponibles et limites pratiques affichées ou documentées.
 

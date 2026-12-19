@@ -12,16 +12,18 @@ function heapMB() {
   return memory ? Math.round(memory.usedJSHeapSize / 1e6) : null;
 }
 
-function sampleIndicators(candles: Candle[]): ActiveIndicator[] {
-  return Array.from({ length: 12 }, (_, i) => ({
+const indicatorCount = 12;
+
+function sampleIndicators(candles: Candle[], paneCount: number): ActiveIndicator[] {
+  return Array.from({ length: indicatorCount }, (_, i) => ({
     instanceId: String(i),
     scriptId: 'test',
     name: `Trace ${i + 1}`,
-    overlay: true,
+    overlay: i < indicatorCount - paneCount,
     visible: true,
     inputs: {},
     result: {
-      overlay: true,
+      overlay: i < indicatorCount - paneCount,
       hlines: [], fills: [], bgcolors: [], markers: [], statusTags: [],
       plots: Array.from({ length: 2 }, (_, j) => ({
         id: String(j),
@@ -39,11 +41,14 @@ function sampleIndicators(candles: Candle[]): ActiveIndicator[] {
 }
 
 function Bench() {
-  const count = new URLSearchParams(location.search).get('bars') === '20000' ? 20000 : 6000;
+  const params = new URLSearchParams(location.search);
+  const count = params.get('bars') === '20000' ? 20000 : 6000;
+  const requestedPanes = Number(params.get('panes'));
+  const paneCount = [4, 8].includes(requestedPanes) ? requestedPanes : 0;
   const [candles] = useState<Candle[]>(() => Array.from({ length: count }, (_, i) => ({
     time: 1700000000 + i * 3600, open: 100, high: 101, low: 99, close: 100, volume: 10,
   })));
-  const [initial] = useState(() => sampleIndicators(candles));
+  const [initial] = useState(() => sampleIndicators(candles, paneCount));
   const [indicators, setIndicators] = useState<ActiveIndicator[]>([]);
   const [readout, setReadout] = useState('Mesure en cours');
 
@@ -61,36 +66,42 @@ function Bench() {
       await frame();
       const renderMs = Math.round(performance.now() - started);
       const heapAfterMount = heapMB();
-      const updateCommitMs: number[] = [];
-
-      for (let i = 1; i <= 5 && active; i++) {
-        const [indicator, ...unchangedIndicators] = initial;
-        const result = indicator.result!;
-        const [plot, ...unchangedPlots] = result.plots;
-        const data = plot.data.slice();
-        const last = data[data.length - 1];
-        data[data.length - 1] = { ...last, value: last.value + i / 10 };
-        const changed = { ...indicator, result: { ...result, plots: [{ ...plot, data }, ...unchangedPlots] } };
-        const startedUpdate = performance.now();
-        flushSync(() => setIndicators([changed, ...unchangedIndicators]));
-        updateCommitMs.push(Math.round(performance.now() - startedUpdate));
-        await frame();
-        await frame();
+      let displayed = initial;
+      async function measureUpdates(index: number) {
+        const samples: number[] = [];
+        for (let i = 1; i <= 5 && active; i++) {
+          const indicator = displayed[index];
+          const result = indicator.result!;
+          const [plot, ...unchangedPlots] = result.plots;
+          const data = plot.data.slice();
+          const last = data[data.length - 1];
+          data[data.length - 1] = { ...last, value: last.value + 0.1 };
+          displayed = displayed.slice();
+          displayed[index] = { ...indicator, result: { ...result, plots: [{ ...plot, data }, ...unchangedPlots] } };
+          const startedUpdate = performance.now();
+          flushSync(() => setIndicators(displayed));
+          samples.push(Math.round(performance.now() - startedUpdate));
+          await frame();
+          await frame();
+        }
+        return samples;
       }
 
+      const updateCommitMs = await measureUpdates(0);
+      const paneUpdateCommitMs = paneCount ? await measureUpdates(indicatorCount - 1) : [];
       if (active) setReadout(JSON.stringify({
-        count, mountCommitMs, renderMs, updateCommitMs,
+        count, paneCount, mountCommitMs, renderMs, updateCommitMs, paneUpdateCommitMs,
         heapBeforeMB: heapBefore, heapAfterMountMB: heapAfterMount, heapAfterUpdateMB: heapMB(),
       }, null, 2));
     }
 
     void run();
     return () => { active = false; };
-  }, [count, initial]);
+  }, [count, initial, paneCount]);
 
   return <>
     <output><pre>{readout}</pre></output>
-    <div style={{ height: 600, display: 'flex', flexDirection: 'column' }}>
+    <div style={{ height: Math.max(600, 360 + paneCount * 140), display: 'flex', flexDirection: 'column' }}>
       <ChartCanvas theme="dark" chartStyle="candles" showMainGrid showSubGrid showVolume={false}
         symbol="TEST" timeframe="1h" candles={candles} activeIndicators={indicators}
         onToggleIndicator={noop} onRemoveIndicator={noop} onOpenSettings={noop} onOpenCode={noop}
