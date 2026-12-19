@@ -23,9 +23,9 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 ### 1. Fiabiliser le moteur et les données
 
-- [ ] Vérifier les entrées, sorties et inversions avec des exemples de référence, en incluant frais, glissement, gaps, stops, positions courtes et fin d'historique.
-- [ ] Vérifier le traitement des bougies non clôturées, des données manquantes, des fuseaux et des calendriers de marché.
-- [ ] Tester le Monte-Carlo, le Sharpe et le Walk-Forward sur des cas dont les résultats sont calculables indépendamment.
+- [x] Vérifier les entrées, sorties et inversions avec des exemples de référence, en incluant frais, glissement, gaps, stops, positions courtes et fin d'historique.
+- [x] Vérifier le traitement des bougies non clôturées, des données manquantes, des fuseaux et des calendriers de marché. Les recherches excluent la dernière bougie avant sa clôture ; les trous sont conservés sans remplissage, les temps sont UTC et les calendriers de séance ne sont pas implémentés.
+- [x] Tester le Monte-Carlo, le Sharpe et le Walk-Forward sur des cas dont les résultats sont calculables indépendamment.
 - [x] Vérifier que le classement automatique sépare les résultats selon les empreintes enregistrées du moteur et du script. Les dépendances externes restent à versionner pour garantir une reproduction complète.
 
 **Critère de passage** : tests de non-régression reproductibles et hypothèses d'exécution documentées pour les cas ambigus.
@@ -43,7 +43,7 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 - [x] Tester la reprise après interruption, l'absence de doublons et les erreurs de données ou de scripts manquants sur des cas automatisés et sur les archives locales.
 - [x] Contrôler les 54 nouvelles simulations et leurs substitutions, sans les qualifier de reproductions exactes des archives initiales. Les 54 simulations au nouveau format ont retrouvé leurs métriques à partir de leurs instantanés dans l'environnement courant.
-- [ ] Définir les dépendances nécessaires pour rejouer une expérience, puis vérifier une restauration depuis les instantanés conservés.
+- [x] Enregistrer Python, la plateforme, toutes les versions de paquets installées et les empreintes des scripts dans chaque expérience, puis vérifier la restauration et le rejeu depuis une sauvegarde dans un dossier séparé. Les ressources système et externes ne sont pas incluses et restent une limite documentée.
 - [x] Documenter sauvegarde et restauration de SQLite, des données, des scripts et des instantanés.
 
 **Critère de passage** : une sauvegarde restaurée conserve les archives et permet de vérifier les expériences pour lesquelles toutes les dépendances sont disponibles.
@@ -84,7 +84,9 @@ Des lectures secondaires hebdomadaires ont déclenché des rejets de `startTime`
 
 Sur Windows 10 build 19045 et Python 3.14.6, le registre a chargé les métadonnées de 25 indicateurs et 20 stratégies. Le test d'intégration a exécuté un indicateur simple et multi-unités de temps, une stratégie de référence, une stratégie réelle générée par le Wizard ainsi que du code hostile contrôlé. L'AppContainer a refusé la lecture et l'écriture du workspace et d'un fichier temporaire, l'écriture dans le runtime, l'accès réseau, la création d'un processus enfant et l'héritage d'une variable d'environnement témoin. Le dépassement du quota temporaire a arrêté le script et nettoyé l'échange ; l'ACL du runtime a été réinitialisée et son dossier supprimé. Une boucle sans fin a été arrêtée au délai demandé. `backend/tests/test_engine.py` et `backend/tests/test_v2.py` passent : 77 tests. Le test reproductible se trouve dans `backend/sandbox_integration.py`; le contrôle bas niveau reste disponible dans `backend/sandbox_probe.py`.
 
-Le runtime Python et ses dépendances sont matérialisés dans un dossier temporaire à la première exécution isolée. Cette initialisation à froid a un coût visible et doit être optimisée. La troisième tâche de ce chapitre — guides d'installation, d'utilisation, de scripts, de données, de backtest et de dépannage — reste à terminer.
+Lors d'une nouvelle exécution de contrôle sur cette machine, la suite a donné 64 réussites et 16 échecs au démarrage d'AppContainer (`CreateAppContainerProfile`, HRESULT `0x80070002`). Le test d'intégration seul échoue au même prérequis, avant l'exécution du script. Les six contrôles ciblés du filtre de clôture et des métriques passent. Le résultat antérieur de 77 tests reste une preuve du jalon, mais la validation complète doit être répétée quand la création des profils AppContainer fonctionne de nouveau.
+
+Le runtime Python et ses dépendances sont matérialisés dans un dossier temporaire à la première exécution isolée. Cette initialisation à froid a un coût visible et reste une optimisation à mener.
 
 **Critère de passage** : contrôle de l'isolation par des tests adaptés et documentation permettant d'installer, d'utiliser et de restaurer l'application.
 
@@ -97,8 +99,8 @@ Le runtime Python et ses dépendances sont matérialisés dans un dossier tempor
 
 ## Vérifications déjà réalisées
 
-Sur la branche en cours, les tests automatisés couvrent notamment les inversions, gaps, frais, glissement et données invalides, ainsi que les clôtures mensuelles et les limites temporelles appliquées au cache. Le Wizard est testé sur des données synthétiques en modes long, short et mixte avec un filtre 4 h, et les performances d'un candidat sont comparées à celles de son script exporté. Les onze filtres HTF sont comparés aux masques de découverte et les cinq profils de risque imposés sont contrôlés. Un scénario multi-actifs compare les résultats à une simulation indépendante. Des tests modifient la période finale en 1 h et en 4 h et vérifient que le classement reste inchangé. La compilation du frontend a réussi. Des essais dans le navigateur ont couvert les paramètres de risque du laboratoire, le replay et l'affichage de la bibliothèque.
+Sur la branche en cours, les tests automatisés couvrent notamment les inversions, gaps, frais, glissement et données invalides, ainsi que les clôtures mensuelles, l’exclusion des bougies encore ouvertes en recherche, la conservation des intervalles manquants, et les références numériques du Monte-Carlo, du Sharpe et du Walk-Forward. Les calendriers de séance ne sont pas appliqués et cette limite est documentée. Le Wizard est testé sur des données synthétiques en modes long, short et mixte avec un filtre 4 h, et les performances d'un candidat sont comparées à celles de son script exporté. Les onze filtres HTF sont comparés aux masques de découverte et les cinq profils de risque imposés sont contrôlés. Un scénario multi-actifs compare les résultats à une simulation indépendante. Des tests modifient la période finale en 1 h et en 4 h et vérifient que le classement reste inchangé. La compilation du frontend a réussi. Des essais dans le navigateur ont couvert les paramètres de risque du laboratoire, le replay et l'affichage de la bibliothèque.
 
-Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus. Un test sauvegarde et restaure une base et ses scripts, puis rejoue une expérience synthétique. Il reste notamment à vérifier les dépendances externes des stratégies, davantage de filtres et de profils de risque du Wizard, les calendriers de marché, les combinaisons multi-actifs et le parcours complet dans l'interface après sauvegarde puis réutilisation d'une stratégie exportée.
+Ces contrôles ne couvrent pas encore l'ensemble des critères ci-dessus. La sauvegarde et la restauration d'une base et de ses scripts suivies du rejeu d'une expérience synthétique sont testées. Les dépendances système et ressources externes appelées par un script ne sont pas incluses dans les instantanés. Il reste à valider le parcours complet dans l'interface après sauvegarde puis réutilisation d'une stratégie exportée, et à répéter la suite qui dépend de la création des profils AppContainer.
 
 Sur la machine examinée, des sauvegardes de la base avant reprise ont été créées dans `data/pre-v2.sqlite` et `data/pre-experiences-20261213.sqlite`. Les 54 stratégies exploitables ont été relancées avec le nouveau format et associées à leurs archives. Un second passage ne relance pas ces 54 simulations et signale toujours les trois scripts manquants. Les résultats locaux et les instantanés ne sont pas publiés dans GitHub.

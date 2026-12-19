@@ -30,6 +30,45 @@ def test_monthly_close_uses_calendar_month():
     pd.testing.assert_series_equal(candle_close_times(timestamps, "1M"), expected)
 
 
+def test_research_candles_exclude_open_bars_and_preserve_missing_intervals():
+    from app.market_data import closed_candles_to_df
+    rows = bars(4).to_dict("records")
+    # Keep bars at 0h, 2h, and 3h to represent a real data gap at 1h.
+    rows = [rows[0], rows[2], rows[3]]
+    result = closed_candles_to_df(rows, "1h", now=int(rows[-1]["time"]) + 3599)
+    assert result.time.tolist() == [rows[0]["time"], rows[1]["time"]]
+    assert result.time.iloc[1] - result.time.iloc[0] == 2 * 3600
+    assert result.time.dtype == "int64"  # UTC epoch seconds; no local-time conversion.
+
+
+def test_research_candles_include_bar_at_exact_close_boundary():
+    from app.market_data import closed_candles_to_df
+    rows = bars(2).to_dict("records")
+    result = closed_candles_to_df(rows, "1h", now=int(rows[1]["time"]) + 3600)
+    assert result.time.tolist() == [row["time"] for row in rows]
+
+
+def test_backtest_route_passes_only_closed_candles_to_strategy(monkeypatch):
+    from types import SimpleNamespace
+    from app import main
+    from app import market_data
+    rows = bars(4).to_dict("records")
+    seen = {}
+    monkeypatch.setattr(market_data.time, "time", lambda: int(rows[-1]["time"]) + 3599)
+    script = SimpleNamespace(
+        id="closed_fixture", name="Closed fixture", inputs=[],
+        module=SimpleNamespace(generate_signals=lambda ctx: {"long_entry": pd.Series(False, index=ctx.df.index)}),
+    )
+    monkeypatch.setattr(main.registry, "get_strategy", lambda _: script)
+    monkeypatch.setattr(main, "load_candles", lambda *args, **kwargs: rows)
+    monkeypatch.setattr(main, "run_backtest_with_split", lambda frame, signals, cfg, **kwargs: (
+        seen.update(times=frame.time.tolist()) or {"metrics": {}, "trades": [], "equity_curve": []}
+    ))
+    request = main.BacktestRunRequest(strategy_id=script.id, symbol="TEST", timeframe="1h", save_run=False)
+    main.run_backtest_endpoint(request)
+    assert seen["times"] == [row["time"] for row in rows[:-1]]
+
+
 def test_cached_higher_timeframe_obeys_cutoff():
     from app.script_sdk import ScriptContext, cutoff
     frame = bars(20)
@@ -250,6 +289,19 @@ def test_walk_forward():
     r=lab.run_walk_forward(script,bars(500),"TEST","auto","1h",{},BacktestConfig())
     assert len(r["folds"]) == 5
     assert all("inputs" in f for f in r["folds"])
+
+
+def test_walk_forward_constant_no_signal_matches_independent_reference():
+    from types import SimpleNamespace
+    script = SimpleNamespace(inputs=[], module=SimpleNamespace(
+        generate_signals=lambda ctx: {"long_entry": pd.Series(False, index=ctx.df.index)}
+    ))
+    result = lab.run_walk_forward(script, bars(240), "TEST", "auto", "1h", {}, BacktestConfig(), folds=3)
+    assert len(result["folds"]) == 3
+    assert [fold["oos_trades"] for fold in result["folds"]] == [0, 0, 0]
+    assert [fold["oos_profit_pct"] for fold in result["folds"]] == [0, 0, 0]
+    assert [fold["oos_sharpe"] for fold in result["folds"]] == [0, 0, 0]
+    assert result["avg_oos_sharpe"] == result["avg_oos_profit_pct"] == 0
 
 
 def test_incremental_smoothing():

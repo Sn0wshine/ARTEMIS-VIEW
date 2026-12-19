@@ -22,6 +22,9 @@ Le moteur prend en charge les stops fixes, le stop suiveur, les seuils fondés s
 - Une sortie à l’ouverture franchissant un take profit est exécutée à l’ouverture. Si le stop et l’objectif sont tous deux touchés ensuite dans une même bougie OHLC, le stop est prioritaire : leur ordre réel est inconnu sans données intrabougie.
 - Un nouvel extrême resserre le stop suiveur pour les bougies suivantes. Une position encore ouverte en fin d’historique est liquidée dans les backtests normaux.
 - Les temps des bougies et les clôtures mensuelles sont traités en UTC. Les calendriers de séance des marchés ne sont pas appliqués.
+- Les parcours de recherche et de backtest retirent la dernière bougie dont l’heure de clôture UTC n’est pas encore atteinte. Le graphique et le calcul d’indicateur en direct peuvent, eux, afficher la bougie courante.
+- Les intervalles manquants restent manquants : aucune bougie OHLC n’est inventée ni interpolée. Les indicateurs comptent les lignes reçues, tandis que le Sharpe annualisé tient compte du temps écoulé ; examiner les trous de données et les séances propres à l’actif avant de comparer des résultats.
+- Les timestamps sont des secondes Unix UTC. Les horaires et jours fériés propres à une place de marché ne sont pas inférés ; cette limite compte surtout pour les actifs non négociés en continu et les unités hebdomadaires.
 
 ## Wizard et validation hors échantillon
 

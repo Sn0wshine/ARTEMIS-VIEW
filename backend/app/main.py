@@ -61,7 +61,7 @@ from .history_engine import (
     rebuild_all_synthetic_indices,
     start_backfill_job,
 )
-from .market_data import candles_to_df, infer_provider, market_data, normalize_timeframe
+from .market_data import candles_to_df, closed_candles_to_df, infer_provider, market_data, normalize_timeframe
 from .script_loader import registry
 from .script_sdk import ScriptContext, resolve_inputs
 
@@ -722,7 +722,7 @@ def run_backtest_endpoint(payload: BacktestRunRequest, original=None, changes=No
         candles = market_data.get_candles(
             payload.symbol, timeframe=payload.timeframe, provider=prov, limit=min(eff_limit, 5000), refresh=True
         )
-    df = candles_to_df(candles)
+    df = closed_candles_to_df(candles, payload.timeframe)
     if payload.forward_start is not None:
         from .market_data import candle_close_times
         df = df[candle_close_times(df.time, payload.timeframe) <= clock.time()].reset_index(drop=True)
@@ -879,7 +879,7 @@ def lab_optimize_endpoint(payload: OptimizeRequest):
         candles = market_data.get_candles(
             payload.symbol, timeframe=payload.timeframe, provider=prov, limit=min(eff_limit, 5000), refresh=True
         )
-    df = candles_to_df(candles)
+    df = closed_candles_to_df(candles, payload.timeframe)
     cfg = BacktestConfig(
         initial_capital=payload.initial_capital,
         fee_pct=payload.fee_pct,
@@ -948,7 +948,7 @@ def lab_discover_endpoint(payload: DiscoverRequest):
     candles = load_candles(payload.symbol, prov, tf, limit=1_000_000)
     if not candles:
         candles = market_data.get_candles(payload.symbol, timeframe=tf, provider=prov, limit=5000, refresh=True)
-    df = candles_to_df(candles)
+    df = closed_candles_to_df(candles, tf)
     cfg = BacktestConfig(
         initial_capital=payload.initial_capital,
         fee_pct=payload.fee_pct,
@@ -983,7 +983,7 @@ def lab_wizard_start_endpoint(payload: DiscoverRequest):
             except Exception:
                 candles = []
         if candles:
-            df_by_tf[tf] = candles_to_df(candles)
+            df_by_tf[tf] = closed_candles_to_df(candles, tf)
 
     cross_dfs: dict[str, Any] | None = None
     if payload.check_cross_assets:
@@ -993,7 +993,7 @@ def lab_wizard_start_endpoint(payload: DiscoverRequest):
                 continue
             rows = load_candles(c_sym, c_prov, primary_tf, limit=1_000_000)
             if rows:
-                cross_dfs[c_sym] = candles_to_df(rows)
+                cross_dfs[c_sym] = closed_candles_to_df(rows, primary_tf)
 
     cfg = BacktestConfig(
         initial_capital=payload.initial_capital,
@@ -1051,7 +1051,7 @@ def lab_wizard_endpoint(payload: DiscoverRequest):
             except Exception:
                 candles = []
         if candles:
-            df_by_tf[tf] = candles_to_df(candles)
+            df_by_tf[tf] = closed_candles_to_df(candles, tf)
 
     cfg = BacktestConfig(
         initial_capital=payload.initial_capital,
@@ -1109,7 +1109,7 @@ def lab_multi_tf_endpoint(payload: MultiTfRequest):
         candles = load_candles(payload.symbol, prov, tf, limit=1_000_000)
         if not candles:
             candles = market_data.get_candles(payload.symbol, timeframe=tf, provider=prov, limit=1500, refresh=True)
-        df = candles_to_df(candles)
+        df = closed_candles_to_df(candles, tf)
         if len(df) < 30:
             out.append({"timeframe": tf, "bars": len(df), "metrics": None})
             continue
@@ -1142,7 +1142,7 @@ def lab_multi_asset_endpoint(payload: MultiAssetRequest):
                 candles = market_data.get_candles(sym, timeframe=tf, provider=prov, limit=1500, refresh=True)
             except Exception:
                 candles = []
-        df = candles_to_df(candles)
+        df = closed_candles_to_df(candles, tf)
         if len(df) < 30:
             continue
         try:
@@ -1163,7 +1163,7 @@ def lab_walk_forward_endpoint(payload: WalkForwardRequest):
     prov = payload.provider or infer_provider(payload.symbol)
     tf = normalize_timeframe(payload.timeframe)
     candles = load_candles(payload.symbol, prov, tf, limit=1_000_000)
-    df = candles_to_df(candles)
+    df = closed_candles_to_df(candles, tf)
     cfg = BacktestConfig(
         initial_capital=payload.initial_capital,
         fee_pct=payload.fee_pct,
@@ -1196,14 +1196,14 @@ def lab_edge_profiler_endpoint(payload: EdgeProfilerRequest):
     candles = load_candles(payload.symbol, prov, tf, limit=1_000_000)
     if not candles:
         candles = market_data.get_candles(payload.symbol, timeframe=tf, provider=prov, limit=1500, refresh=True)
-    df = candles_to_df(candles)
+    df = closed_candles_to_df(candles, tf)
 
     htf_cands = resolve_htf_candidates(tf, payload.htf_tf or "auto")
     htf_df = None
     if htf_cands:
         htf_rows = load_candles(payload.symbol, prov, htf_cands[0], limit=1_000_000)
         if htf_rows:
-            htf_df = candles_to_df(htf_rows)
+            htf_df = closed_candles_to_df(htf_rows, htf_cands[0])
 
     return run_signal_edge_profiler(
         df=df,
@@ -1239,7 +1239,7 @@ def lab_scanner_endpoint(payload: ScannerRequest):
                 candles = market_data.get_candles(sym, timeframe=tf, provider=prov, limit=300, refresh=True)
             except Exception:
                 candles = []
-        df = candles_to_df(candles)
+        df = closed_candles_to_df(candles, tf)
         if len(df) < 40:
             continue
 

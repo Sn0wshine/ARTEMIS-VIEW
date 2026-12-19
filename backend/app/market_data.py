@@ -211,6 +211,18 @@ def candles_to_df(rows: list[dict[str, Any]]) -> pd.DataFrame:
     return df
 
 
+def closed_candles_to_df(
+    rows: list[dict[str, Any]], timeframe: str, now: int | None = None
+) -> pd.DataFrame:
+    """Normalize provider candles and exclude bars whose UTC close is in the future."""
+    df = candles_to_df(rows)
+    if df.empty:
+        return df
+    now_sec = int(time.time()) if now is None else int(now)
+    close_times = candle_close_times(df["time"], timeframe)
+    return df.loc[close_times <= now_sec].reset_index(drop=True)
+
+
 def resample_ohlcv(df: pd.DataFrame, target_tf: str) -> pd.DataFrame:
     if df.empty:
         return df

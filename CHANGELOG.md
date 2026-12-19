@@ -14,6 +14,7 @@ Cette version modifie le calcul des performances et le classement des stratégie
 - Annualisation du Sharpe selon la fréquence observée sur la durée écoulée. Les périodes courtes et irrégulières restent sensibles à cette approximation.
 - Monte-Carlo par tirage avec remise des rendements du compte, avec repli sur le rendement des trades anciens. La fréquence positive simulée décrit cet échantillon et ne constitue pas une prévision.
 - Walk-Forward avec fenêtres glissantes et sélection locale sur l’entraînement de chaque fenêtre. Exploration du premier paramètre numérique autour de la valeur initiale, paramètres fixes en son absence.
+- Les parcours de recherche et de backtest écartent la bougie dont la clôture UTC n’est pas encore atteinte. Les indicateurs en direct peuvent toujours lire la bougie courante ; les intervalles historiques manquants ne sont pas synthétisés.
 
 ## Wizard et validation
 
