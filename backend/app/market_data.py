@@ -5,10 +5,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator
 
-import ccxt
 import pandas as pd
-import websockets
-import yfinance as yf
 
 from .db import load_candles, update_watchlist_quote, upsert_candles
 
@@ -242,9 +239,15 @@ def resample_ohlcv(df: pd.DataFrame, target_tf: str) -> pd.DataFrame:
 
 class MarketDataService:
     def __init__(self) -> None:
-        self._binance = ccxt.binance({"enableRateLimit": True})
+        self._binance = None
         self._binance_markets_cache: list[dict[str, str]] | None = None
         self._binance_markets_loaded_at: float = 0.0
+
+    def _binance_client(self):
+        if self._binance is None:
+            import ccxt
+            self._binance = ccxt.binance({"enableRateLimit": True})
+        return self._binance
 
     def _fetch_binance_raw(self, symbol: str, timeframe: str, limit: int = 1000) -> list[dict[str, Any]]:
         ccxt_sym = symbol
@@ -256,12 +259,12 @@ class MarketDataService:
         all_ohlcv: list[list[float]] = []
 
         if limit <= 1000:
-            all_ohlcv = self._binance.fetch_ohlcv(ccxt_sym, timeframe=timeframe, limit=batch_limit)
+            all_ohlcv = self._binance_client().fetch_ohlcv(ccxt_sym, timeframe=timeframe, limit=batch_limit)
         else:
             tf_ms = TIMEFRAME_SECONDS.get(timeframe, 3600) * 1000
             since = int(time.time() * 1000) - limit * tf_ms
             while len(all_ohlcv) < limit:
-                batch = self._binance.fetch_ohlcv(ccxt_sym, timeframe=timeframe, since=since, limit=1000)
+                batch = self._binance_client().fetch_ohlcv(ccxt_sym, timeframe=timeframe, since=since, limit=1000)
                 if not batch:
                     break
                 all_ohlcv.extend(batch)
@@ -293,6 +296,7 @@ class MarketDataService:
         return rows[-limit:]
 
     def _fetch_yahoo_raw(self, symbol: str, timeframe: str) -> list[dict[str, Any]]:
+        import yfinance as yf
         period, interval = YAHOO_NATIVE_TFS[timeframe]
         ticker = yf.Ticker(symbol)
         hist = ticker.history(period=period, interval=interval, auto_adjust=False)
@@ -421,7 +425,7 @@ class MarketDataService:
         # 1. Binance markets (cached for 1h)
         try:
             if not self._binance_markets_cache or (time.time() - self._binance_markets_loaded_at) > 3600:
-                markets = self._binance.load_markets()
+                markets = self._binance_client().load_markets()
                 self._binance_markets_cache = [
                     {
                         "symbol": sym,
@@ -463,6 +467,7 @@ class MarketDataService:
         url = f"wss://stream.binance.com:9443/ws/{stream_sym}@kline_{tf}"
         while True:
             try:
+                import websockets
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20) as ws:
                     async for raw_msg in ws:
                         data = json.loads(raw_msg)

@@ -25,6 +25,7 @@ from .market_data import TIMEFRAME_SECONDS, normalize_timeframe
 from . import pine_ta as ta
 from .script_loader import LoadedScript
 from .script_sdk import ScriptContext, resolve_inputs
+from . import sandbox
 
 logger = logging.getLogger(__name__)
 
@@ -231,15 +232,15 @@ def compute_htf_trend_masks(
 
     # Artemis Sine-Wave Momentum on HTF (fallback to RSI/EMA slope if unavailable)
     try:
-        import importlib.util
         from .config import INDICATORS_DIR
 
         art_path = INDICATORS_DIR / "artemis_momentum.py"
-        spec = importlib.util.spec_from_file_location("_art_htf_sine", art_path)
-        art_mod = importlib.util.module_from_spec(spec) if spec else None
-        if spec and spec.loader and art_mod:
-            spec.loader.exec_module(art_mod)
-            sw = art_mod.sinewave(c)
+        if art_path.exists():
+            temp_ctx = ScriptContext(pd.DataFrame({"time": src["time"], "open": src["open"],
+                "high": h, "low": l, "close": c, "volume": src["volume"]}),
+                "", "", "1d", {}, offline=True)
+            sw = sandbox.execute(art_path, "indicator", "sinewave", temp_ctx,
+                                 expected_digest=__import__("hashlib").sha256(art_path.read_bytes()).hexdigest())
             art_bull = sw > sw.shift(1)
             art_bear = sw < sw.shift(1)
         else:
@@ -635,17 +636,13 @@ def run_auto_discovery(
 
     # Optionally include Artemis Momentum bricks
     try:
-        import importlib.util
         from .config import INDICATORS_DIR
 
         art_path = INDICATORS_DIR / "artemis_momentum.py"
         if art_path.exists():
-            spec = importlib.util.spec_from_file_location("artemis_disc", str(art_path))
-            mod = importlib.util.module_from_spec(spec)
-            assert spec and spec.loader
-            spec.loader.exec_module(mod)
             art_ctx = ScriptContext(df=df, symbol=symbol, provider="binance", timeframe=timeframe, inputs={})
-            art_res = mod.compute_artemis_core(art_ctx)
+            art_res = sandbox.execute(art_path, "indicator", "compute_artemis_core", art_ctx,
+                expected_digest=__import__("hashlib").sha256(art_path.read_bytes()).hexdigest())
             entries.append(("art_bull", "Artemis BULL", art_res["bull_final"]))
             entries.append(("art_div", "Artemis BULL DIV", art_res["bull_div"]))
     except Exception:
@@ -1188,11 +1185,14 @@ def run_auto_wizard(df_by_tf, symbol, primary_tf, cfg, train_pct=75, final_pct=2
 
 
 def _artemis_signal(ctx, name):
-    from .script_loader import registry
-    indicator = registry.get_indicator("artemis_momentum")
-    if indicator is None:
-        raise ValueError("Indicateur Artemis Momentum introuvable")
-    return indicator.module.compute_artemis_core(ctx)[name]
+    # Called by generated strategies only after they have started inside AppContainer.
+    import importlib.util
+    from .config import INDICATORS_DIR
+    path = INDICATORS_DIR / "artemis_momentum.py"
+    spec = importlib.util.spec_from_file_location("_artemis_signal_isolated", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.compute_artemis_core(ctx)[name]
 
 
 def _candidate_signals(generate, filter_id, mode, htf_tf=None, htf_filter_id=None):
@@ -1328,10 +1328,10 @@ def _select_wizard(
             on_progress(disc["tested_combos"], disc["tested_combos"], f"Passe 2 — Évolution génétique & Multi-TF candidat #{seed_idx + 1}/6...")
 
         _, code = build_discovered_strategy_code(cand["entry_id"], cand["filter_id"], cand["exit_id"])
-        ns: dict[str, Any] = {}
-        exec(compile(code, "<evolve>", "exec"), ns)
-        gen_fn = ns["generate_signals"]
-        base_inputs = resolve_inputs(ns.get("INPUTS", []), {})
+        generated_meta = sandbox.execute_source(code, "strategy", "metadata")
+        gen_fn = lambda ctx, source=code: sandbox.execute_source(source, "strategy", "generate_signals", ctx)
+        from .script_sdk import Input
+        base_inputs = resolve_inputs([Input(**item) for item in generated_meta.get("inputs", [])], {})
         ctx0 = ScriptContext(df=primary_df, symbol=symbol, provider="auto", timeframe=primary_tf, inputs=base_inputs)
         base_sigs = _candidate_signals(gen_fn, "none", mode)(ctx0)
 
@@ -1447,10 +1447,10 @@ def _select_wizard(
             filter2_id=cand.get("filter2_id"),
             mode=mode,
         )
-        ns: dict[str, Any] = {}
-        exec(compile(code, "<wizard>", "exec"), ns)
-        gen_fn = ns["generate_signals"]
-        wiz_inputs = resolve_inputs(ns.get("INPUTS", []), {})
+        generated_meta = sandbox.execute_source(code, "strategy", "metadata")
+        gen_fn = lambda ctx, source=code: sandbox.execute_source(source, "strategy", "generate_signals", ctx)
+        from .script_sdk import Input
+        wiz_inputs = resolve_inputs([Input(**item) for item in generated_meta.get("inputs", [])], {})
 
         top_trades = []
         tf_cfg = replace(cfg,
@@ -1765,16 +1765,13 @@ def run_signal_edge_profiler(
     # Artemis Momentum core (SineWave, VAM, Extreme zones, TP, EXIT, Div)
     art_res: dict[str, Any] = {}
     try:
-        import importlib.util
         from .config import INDICATORS_DIR
 
         art_path = INDICATORS_DIR / "artemis_momentum.py"
-        spec = importlib.util.spec_from_file_location("_art_prof_mod", art_path)
-        art_mod = importlib.util.module_from_spec(spec) if spec else None
-        if spec and spec.loader and art_mod:
-            spec.loader.exec_module(art_mod)
+        if art_path.exists():
             ctx_art = ScriptContext(df=df, symbol=symbol, provider=provider, timeframe=timeframe, inputs={}, overlay=False)
-            art_res = art_mod.compute_artemis_core(ctx_art)
+            art_res = sandbox.execute(art_path, "indicator", "compute_artemis_core", ctx_art,
+                expected_digest=__import__("hashlib").sha256(art_path.read_bytes()).hexdigest())
     except Exception:
         art_res = {}
 

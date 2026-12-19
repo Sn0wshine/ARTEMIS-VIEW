@@ -78,11 +78,13 @@ Des lectures secondaires hebdomadaires ont déclenché des rejets de `startTime`
 
 ### 5. Sécuriser et documenter
 
-- [ ] Isoler réellement l'exécution des scripts Python avec des restrictions adaptées à Windows. Les processus actuels utilisent les droits de l'utilisateur et ne sont pas un bac à sable.
-- [ ] Documenter les droits et limites de l'isolation, les scripts de confiance et les fonctions qui restent dans le processus principal.
+- [x] Isoler avec AppContainer la lecture des métadonnées dynamiques, les indicateurs, stratégies, backtests, vérifications d'expériences, scanner, optimisations, variantes et code généré par le Wizard. Les métadonnées littérales sont maintenant lues sans exécuter le script dans le serveur.
+- [x] Documenter les permissions, limites Windows, unités secondaires, arrêt des processus et chemins couverts dans [SECURITY.md](SECURITY.md).
 - [ ] Compléter les guides d'installation, d'utilisation, de scripts, de données, de backtest et de dépannage. Mettre à jour le changelog selon le résultat des vérifications.
 
-Première étape : le [guide de sécurité](SECURITY.md) décrit le chargement des scripts dans le serveur principal, les droits des processus de calcul et les points à couvrir par une future isolation Windows. Aucun mécanisme d'isolation n'a encore été validé. La solution devra aussi prendre en charge les chemins d'exécution du laboratoire et l'arrêt effectif des calculs expirés.
+Sur Windows 10 build 19045 et Python 3.14.6, le registre a chargé les métadonnées de 25 indicateurs et 20 stratégies. Le test d'intégration a exécuté un indicateur simple et multi-unités de temps, une stratégie de référence, une stratégie réelle générée par le Wizard ainsi que du code hostile contrôlé. L'AppContainer a refusé la lecture et l'écriture du workspace et d'un fichier temporaire, l'écriture dans le runtime, l'accès réseau, la création d'un processus enfant et l'héritage d'une variable d'environnement témoin. Le dépassement du quota temporaire a arrêté le script et nettoyé l'échange ; l'ACL du runtime a été réinitialisée et son dossier supprimé. Une boucle sans fin a été arrêtée au délai demandé. `backend/tests/test_engine.py` et `backend/tests/test_v2.py` passent : 77 tests. Le test reproductible se trouve dans `backend/sandbox_integration.py`; le contrôle bas niveau reste disponible dans `backend/sandbox_probe.py`.
+
+Le runtime Python et ses dépendances sont matérialisés dans un dossier temporaire à la première exécution isolée. Cette initialisation à froid a un coût visible et doit être optimisée. La troisième tâche de ce chapitre — guides d'installation, d'utilisation, de scripts, de données, de backtest et de dépannage — reste à terminer.
 
 **Critère de passage** : contrôle de l'isolation par des tests adaptés et documentation permettant d'installer, d'utiliser et de restaurer l'application.
 

@@ -2,34 +2,96 @@
 
 from __future__ import annotations
 
-import importlib.util
+import ast
 import hashlib
 import logging
-import sys
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 from .config import INDICATORS_DIR, STRATEGIES_DIR
 from .script_sdk import Input
+from . import sandbox
 
 logger = logging.getLogger(__name__)
 
 
+def _static_metadata(source: bytes) -> dict[str, Any] | None:
+    """Read literal metadata without executing a script in the server process."""
+    try:
+        tree = ast.parse(source.decode("utf-8-sig"))
+    except (SyntaxError, UnicodeDecodeError):
+        return None
+    found: dict[str, Any] = {}
+    names = {"ID": "id", "NAME": "name", "DESCRIPTION": "description", "OVERLAY": "overlay",
+             "PROFILE": "profile", "BACKTEST_DEFAULTS": "backtest_defaults", "BACKTEST_MODE": "backtest_mode"}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+            value = node.value
+        elif isinstance(node, ast.AnnAssign):
+            targets, value = [node.target], node.value
+        else:
+            continue
+        for target in targets:
+            if not isinstance(target, ast.Name):
+                continue
+            if target.id in names:
+                try:
+                    found[names[target.id]] = ast.literal_eval(value)
+                except (ValueError, TypeError):
+                    return None
+            elif target.id == "INPUTS":
+                if not isinstance(value, (ast.List, ast.Tuple)):
+                    return None
+                inputs = []
+                for item in value.elts:
+                    if not (isinstance(item, ast.Call) and
+                            (isinstance(item.func, ast.Name) and item.func.id == "Input" or
+                             isinstance(item.func, ast.Attribute) and item.func.attr == "Input")):
+                        return None
+                    try:
+                        args = [ast.literal_eval(arg) for arg in item.args]
+                        kwargs = {kw.arg: ast.literal_eval(kw.value) for kw in item.keywords if kw.arg}
+                        inputs.append(Input(*args, **kwargs).to_dict())
+                    except (ValueError, TypeError):
+                        return None
+                found["inputs"] = inputs
+    return found
+
+
+class _SandboxedModule:
+    """Compatibility facade for existing call sites; functions execute out of process."""
+
+    def __init__(self, path: Path, kind: str, digest: str) -> None:
+        self.path, self.kind, self.digest = path, kind, digest
+
+    def __getattr__(self, name: str) -> Any:
+        if name not in {"calculate", "generate_signals", "compute_artemis_core"}:
+            raise AttributeError(name)
+
+        def invoke(ctx: Any) -> Any:
+            return sandbox.execute(self.path, self.kind, name, ctx=ctx,
+                                   expected_digest=self.digest)
+        return invoke
+
+
 class LoadedScript:
-    def __init__(self, path: Path, kind: str, module: ModuleType) -> None:
+    def __init__(self, path: Path, kind: str, module: Any = None,
+                 metadata: dict[str, Any] | None = None) -> None:
         self.path = path
         self.loaded_digest = hashlib.sha256(path.read_bytes()).hexdigest()
         self.kind = kind  # "indicator" | "strategy"
-        self.module = module
-        self.id: str = getattr(module, "ID", path.stem)
-        self.name: str = getattr(module, "NAME", path.stem.replace("_", " ").title())
-        self.description: str = getattr(module, "DESCRIPTION", "")
-        self.overlay: bool = bool(getattr(module, "OVERLAY", False))
-        self.profile: str | None = getattr(module, "PROFILE", None)
-        self.backtest_defaults: dict[str, Any] = getattr(module, "BACKTEST_DEFAULTS", {})
-        self.backtest_mode: str | None = getattr(module, "BACKTEST_MODE", None)
-        self.inputs: list[Input] = list(getattr(module, "INPUTS", []))
+        self.module = module if module is not None else _SandboxedModule(path, kind, self.loaded_digest)
+        metadata = metadata or {}
+        self.id: str = metadata.get("id") or getattr(module, "ID", path.stem)
+        self.name: str = metadata.get("name") or getattr(module, "NAME", path.stem.replace("_", " ").title())
+        self.description: str = metadata.get("description", getattr(module, "DESCRIPTION", ""))
+        self.overlay: bool = bool(metadata.get("overlay", getattr(module, "OVERLAY", False)))
+        self.profile: str | None = metadata.get("profile", getattr(module, "PROFILE", None))
+        self.backtest_defaults: dict[str, Any] = metadata.get("backtest_defaults", getattr(module, "BACKTEST_DEFAULTS", {}))
+        self.backtest_mode: str | None = metadata.get("backtest_mode", getattr(module, "BACKTEST_MODE", None))
+        inputs = metadata.get("inputs", getattr(module, "INPUTS", []))
+        self.inputs: list[Input] = [Input(**x) if isinstance(x, dict) else x for x in inputs]
         self.mtime: float = path.stat().st_mtime
 
     def to_metadata(self) -> dict[str, Any]:
@@ -58,15 +120,10 @@ class ScriptRegistry:
         try:
             source = path.read_bytes()
             digest_before = hashlib.sha256(source).hexdigest()
-            mod_name = f"user_scripts.{kind}.{path.stem}"
-            spec = importlib.util.spec_from_file_location(mod_name, str(path))
-            if spec is None or spec.loader is None:
-                return None
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[mod_name] = module
-            # Execute exactly the bytes whose digest is recorded, bypassing stale .pyc files.
-            exec(compile(source, str(path), "exec"), module.__dict__)
-            loaded = LoadedScript(path, kind, module)
+            metadata = _static_metadata(source)
+            if metadata is None:
+                metadata = sandbox.execute(path, kind, "metadata", expected_digest=digest_before)
+            loaded = LoadedScript(path, kind, metadata=metadata)
             if loaded.loaded_digest != digest_before:
                 raise ValueError(f"Le script a changé pendant son chargement : {path.name}")
             return loaded

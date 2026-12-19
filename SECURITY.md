@@ -1,21 +1,35 @@
-# Scripts et sécurité dans ArtemisView 2.0
+# Isolation des scripts Python — ArtemisView 2.0
 
-## Situation actuelle
+## État
 
-Les scripts des dossiers `scripts/indicators` et `scripts/strategies` sont des programmes Python. Leur code au niveau du module est exécuté lors du chargement du registre, notamment au démarrage, au rechargement et après une modification enregistrée dans l'éditeur. L'ouverture de la liste des scripts peut aussi provoquer un chargement si le registre est vide. Un script peut donc agir avant que son indicateur ou sa stratégie soit lancé.
+Les indicateurs et stratégies Python s’exécutent dans un processus Windows AppContainer distinct du serveur. Le registre ne lance plus le code d’un script pour en lire les métadonnées : les affectations littérales et les déclarations `Input(...)` sont extraites de l’AST. Les métadonnées dynamiques, les indicateurs, les stratégies, le code produit par le Wizard, les recalculs et les chemins du laboratoire passent par l’exécuteur isolé.
 
-Le serveur et ses processus de calcul utilisent les droits du compte Windows qui démarre l'application. Un script peut accéder aux fichiers et ressources réseau accessibles à ce compte, importer des modules, lancer des processus et utiliser les secrets disponibles dans son environnement. Les empreintes des expériences servent à vérifier les versions, elles ne confèrent pas de confiance au code.
+Les appels existants de `script.module.calculate`, `generate_signals` et `compute_artemis_core` sont conservés par une façade. Elle transmet le script, le contexte de bougies, les entrées et les unités secondaires nécessaires à un processus neuf, puis reconstruit les séries pandas et les tracés dans le serveur. Le serveur vérifie l’empreinte du script avant l’envoi.
 
-Les requêtes interactives d'indicateurs et de backtests utilisent deux processus de calcul. Leur séparation vise la réactivité et ne limite pas leurs droits. Le chargement initial, le rechargement et certaines opérations du laboratoire restent dans le serveur principal. Le délai d'attente d'une requête ne garantit pas l'arrêt du calcul en cours dans un processus.
+## Permissions et limites
 
-## Utilisation
+- Le profil AppContainer est créé sans capacité réseau. Le processus reçoit un environnement réduit, sans les variables d’environnement du serveur ni ses secrets.
+- Le runtime Python, les bibliothèques et les scripts sont copiés dans un répertoire temporaire accessible en lecture/exécution à l’AppContainer. Le dossier `data` de cette copie et le dossier d’échange sont accessibles en écriture au conteneur. Ils ne contiennent pas la base de l’application.
+- Le Job Object limite le groupe à un processus, impose un plafond mémoire de 1 Gio et tue le processus quand il est fermé. Le délai par défaut est de 30 secondes ; les appels peuvent préciser un délai plus court.
+- Une seule requête d’échange est présente à la fois. Les entrées et sorties JSON sont plafonnées à 128 Mio. Le parent supprime les fichiers d’échange après chaque appel et réinitialise leurs ACL avant de supprimer le runtime et le profil à l’arrêt normal.
+- L’espace temporaire inscriptible du processus (échange et base de données de sa copie) est plafonné à 256 Mio ; le parent surveille ce quota et arrête le processus s’il le dépasse.
+- Les bougies secondaires sont récupérées par le serveur de confiance avant l’exécution lorsque leurs unités sont déclarées littéralement ou par une entrée simple du script. Le conteneur ne se connecte jamais au fournisseur de données.
 
-Installer uniquement des scripts dont le code et les dépendances ont été examinés et sont dignes de confiance. Examiner le code au niveau du module aussi bien que les fonctions de calcul. Un simple contrôle de syntaxe ne vérifie pas le comportement d'un script.
+AppContainer réduit les droits Windows du code de script ; ce mécanisme ne remplace ni les mises à jour Windows ni une séparation matérielle. Un script peut lire les bibliothèques et les scripts présents dans la copie du runtime. Une expression d’unité secondaire qu’on ne peut pas résoudre avant l’exécution ne peut pas lancer une requête réseau depuis le conteneur ; le script peut alors manquer de données secondaires et retomber sur son comportement de repli. La limite mémoire est explicite ; le temps CPU n’a pas de quota distinct et est borné par le délai d’exécution.
 
-Conserver l'API sur l'interface locale et ne pas la rendre accessible au réseau. L'éditeur peut écrire et recharger du code Python. Une sauvegarde de la base et des scripts permet la restauration des données, mais elle ne rend pas les scripts restaurés sûrs. Les commandes de sauvegarde figurent dans le [guide principal](README.md#archives-et-sauvegarde).
+Le runtime est copié au premier appel isolé de chaque démarrage du serveur. Cette initialisation à froid a un coût visible ; son optimisation et la mesure de latence par scénario restent à faire. Si le serveur ou Windows s’arrête brutalement, des fichiers temporaires ou un profil peuvent rester. Ils sont préfixés `artemis-appcontainer-runtime-` dans le dossier temporaire de l’utilisateur.
 
-## Isolation à réaliser
+## Vérification Windows
 
-Une isolation doit couvrir le chargement, l'analyse des métadonnées, l'exécution, le rechargement, les stratégies générées et toutes les lectures secondaires utilisées par le laboratoire. Elle doit limiter les accès aux fichiers, au réseau, aux processus et aux secrets, appliquer des limites de ressources et arrêter réellement un calcul après expiration. La communication avec le serveur doit valider les entrées et les résultats.
+Vérification faite sur Windows 10 build 19045 avec Python 3.14.6. `backend/sandbox_integration.py` contrôle les 25 indicateurs et 20 stratégies du registre, le calcul EMA et ses deux tracés, Buy & Hold et ses quatre séries, un indicateur multi-unités de temps et une stratégie réelle générée par le Wizard. Les contrôles AppContainer ont refusé la lecture et l’écriture d’un fichier temporaire, la lecture et l’écriture dans le workspace, l’écriture dans le runtime, une connexion à un port local témoin, la création d’un processus enfant et la transmission d’une variable témoin du serveur. Un dépassement de quota d’échange simulé a tué le worker et nettoyé ses fichiers. Une boucle infinie a été arrêtée avec un délai de 1,5 s.
 
-La solution Windows reste à choisir et à vérifier sur la configuration cible. Les tests devront notamment tenter des lectures et écritures hors des répertoires autorisés, des connexions réseau, le lancement de processus et une boucle sans fin. Ils devront vérifier la reprise après arrêt et préserver les fonctions d'indicateurs, de backtest et de laboratoire. Tant que ces contrôles ne sont pas satisfaits, utiliser exclusivement des scripts de confiance.
+Le probe bas niveau `backend/sandbox_probe.py` a également démarré NumPy et pandas dans AppContainer, exécuté un indicateur et une stratégie avec le SDK, vérifié l’isolement du système et confirmé l’arrêt d’une boucle infinie. La suite `backend/tests/test_engine.py` et `backend/tests/test_v2.py` a passé 77 tests. Elle doit être lancée avec un dossier temporaire sous le workspace si le runner ne peut pas lire le dossier temporaire Windows par défaut :
+
+```powershell
+cd backend
+.\.venv\Scripts\pytest.exe tests/test_engine.py tests/test_v2.py -q --basetemp='.pytest-appcontainer'
+.\.venv\Scripts\python.exe sandbox_integration.py
+.\.venv\Scripts\python.exe sandbox_probe.py
+```
+
+Ces contrôles couvrent les frontières AppContainer et les principaux chemins du registre, du terminal et du Wizard. Ils ne constituent pas une certification du noyau Windows ni une mesure exhaustive des performances sous toutes les stratégies.
