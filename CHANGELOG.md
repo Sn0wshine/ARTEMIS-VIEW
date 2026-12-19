@@ -29,7 +29,7 @@ Cette version modifie le calcul des performances et le classement des stratégie
 ## Expériences
 
 - Enregistrement des versions de Python, des paquets installés et des empreintes des fichiers locaux de l'application et des scripts. Une modification de ces fichiers ou de l'environnement exclut les anciens scores du classement courant jusqu'à leur nouvelle simulation. Les versions antérieures restent consultables.
-- Vérification à la demande des métriques et périodes à partir des instantanés, avec contrôle des empreintes et sans rechargement implicite des unités de temps absentes par le SDK. Les appels directs à des ressources externes par les scripts ne sont pas isolés.
+- Vérification à la demande des métriques et périodes à partir des instantanés, avec contrôle des empreintes et sans rechargement implicite des unités de temps absentes par le SDK. Les scripts AppContainer n'ont pas d'accès réseau ; les instantanés ne capturent pas l'ensemble des dépendances Python et des ressources préalablement consultées par l'application.
 - Sauvegarde SQLite et fichiers de données et de scripts dans une archive contrôlée. Restauration vers un dossier séparé avec vérification d'intégrité et refus d'écrasement.
 - Bibliothèque chargée par pages, avec les reprises antérieures masquées par défaut et accessibles à la demande. Les valeurs remplacées, les clés ignorées et les hypothèses de migration sont consultables dans le bilan.
 - Protection contre les doublons lors de reprises concurrentes et rechargement des scripts basé sur leur contenu, y compris si leur date de modification reste identique.
@@ -45,7 +45,7 @@ Cette version modifie le calcul des performances et le classement des stratégie
 - Atelier accessible par Ctrl+K, recherche de commandes, profils, visibilité collective des indicateurs, replay pas à pas et courbe de comparaison BTC/USDT ou ETH/USDT synchronisée sur la plage du graphique principal.
 - Alerte locale sur seuils simultanés de prix et de volume. Diagnostic de connexion, âge de la bougie et intervalles longs. Reconnexion du flux et rafraîchissement périodique pour les autres sources.
 - Recalcul en direct ou sur clôtures. Cache borné des préfixes EMA et RMA, recalcul du dernier point, regroupement des requêtes identiques en cours, cache court des historiques et compression HTTP. Les scripts personnalisés peuvent encore recalculer leur historique complet.
-- Exécution des requêtes interactives d’indicateurs et de backtests dans deux processus de calcul. Le chargement des scripts et certaines tâches du laboratoire restent dans le serveur. Cette séparation ne constitue pas un bac à sable de sécurité.
+- Exécution des requêtes interactives d’indicateurs et de backtests dans deux processus de calcul. Ces processus d’orchestration ne forment pas eux-mêmes la frontière de sécurité ; les appels de scripts sont exécutés dans AppContainer.
 - Le mode clôtures utilise la dernière bougie réellement terminée ; en replay, les lectures multi-unités sont bornées par la clôture visible. Les historiques reçus en retard ne remplacent plus les dernières mises à jour du flux.
 - Enregistrement local des bougies Binance clôturées, indication de reconnexion et surveillance du flux. Synchronisation de la plage de comparaison dans les deux sens.
 - Enregistrement des profils dans l’Atelier. La restauration s’applique après la sauvegarde automatique de l’ancienne page, ce qui évite que celle-ci rétablisse l’actif et la période précédents.
@@ -63,6 +63,9 @@ Cette version modifie le calcul des performances et le classement des stratégie
 
 ## Mise à jour
 
-- Ajout d'un guide de sécurité décrivant l'exécution actuelle des scripts Python et les travaux d'isolation Windows restant à réaliser.
+- Exécution des scripts dans des processus Windows AppContainer sans accès réseau, avec environnement nettoyé, ACL restreintes, Job Object, délai d’arrêt et limites mémoire et d’espace temporaire.
+- Lecture des métadonnées littérales sans exécuter les scripts dans le serveur ; exécution isolée des indicateurs, stratégies, backtests, vérifications d'expériences, outils de laboratoire et stratégies générées par le Wizard.
+- Ajout de probes d'intégration et de compatibilité Windows couvrant les scripts, les unités secondaires, les stratégies générées et les frontières fichiers, réseau, processus, environnement, quotas et délais.
+- Documentation utilisateur ajoutée pour l’isolation des scripts, les stratégies, les hypothèses du backtester et le dépannage. La roadmap conserve les critères non encore validés avant publication de la 2.0.
 
 Redémarrer le backend et le frontend ensemble. Les données et instantanés restent locaux. Voir le [guide de démarrage](README.md) pour les commandes, les limites et la reprise.
