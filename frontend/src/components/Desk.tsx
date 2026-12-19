@@ -19,10 +19,18 @@ function Comparison({bars,symbol,tf,theme}:{bars:Candle[],symbol:string,tf:strin
  const lineRef=useRef<ISeriesApi<'Line'>|null>(null)
  const applyingData=useRef(false)
  const [other,setOther]=useState<Candle[]>([])
+ const [comparisonStatus,setComparisonStatus]=useState('Chargement…')
  useEffect(()=>{
    let active=true
    setOther([])
-   api.getCandles(symbol,tf,undefined,6000,false).then(r=>{if(active)setOther(r.candles)}).catch(()=>{})
+   setComparisonStatus('Chargement…')
+   api.getCandles(symbol,tf,undefined,6000,false).then(r=>{
+     if(!active)return
+     setOther(r.candles)
+     setComparisonStatus(r.candles.length?'':'Aucune bougie disponible.')
+   }).catch((error:unknown)=>{
+     if(active)setComparisonStatus(error instanceof Error ? error.message : 'Historique indisponible.')
+   })
    return ()=>{active=false}
  },[symbol,tf])
  useEffect(()=>{
@@ -32,7 +40,13 @@ function Comparison({bars,symbol,tf,theme}:{bars:Candle[],symbol:string,tf:strin
    chartRef.current=chart
    lineRef.current=line
    const equal=(a:LogicalRange|null,b:LogicalRange)=>!!a && Math.abs(a.from-b.from)<1e-6 && Math.abs(a.to-b.to)<1e-6
-   const sync=(e:Event)=>{const range=(e as CustomEvent<LogicalRange>).detail;if(range && !equal(chart.timeScale().getVisibleLogicalRange(),range))chart.timeScale().setVisibleLogicalRange(range)}
+   const sync=(e:Event)=>{
+     const range=(e as CustomEvent<LogicalRange>).detail
+     if(!range || equal(chart.timeScale().getVisibleLogicalRange(),range))return
+     applyingData.current=true
+     try{chart.timeScale().setVisibleLogicalRange(range)}
+     finally{applyingData.current=false}
+   }
    chart.timeScale().subscribeVisibleLogicalRangeChange(range=>{
      if(range && !applyingData.current)window.dispatchEvent(new CustomEvent('artemis-comparison-range',{detail:range}))
    })
@@ -50,11 +64,16 @@ function Comparison({bars,symbol,tf,theme}:{bars:Candle[],symbol:string,tf:strin
    finally{applyingData.current=false}
    if(bars.length && other.length)window.dispatchEvent(new Event('artemis-comparison-ready'))
  },[bars,other,symbol,tf])
- return <div ref={host} style={{height:132,flexShrink:0}}>{!other.length && 'Comparaison · en attente de données'}</div>
+ return <section aria-label={`Comparaison ${symbol}`} style={{flexShrink:0}}>
+   {comparisonStatus && <div role="status">{symbol} · {comparisonStatus}</div>}
+   <div ref={host} style={{height:132}}/>
+ </section>
 }
 
 export function Desk({bars,symbol,tf,theme,candlesError,confirmed,setConfirmed,replay,seek,save,connected,toggleAll,lab}:Props){
  const [open,show]=useState(false)
+ const [profileName,setProfileName]=useState<string|null>(null)
+ const [profileError,setProfileError]=useState('')
  const [compare,setCompare]=useState('')
  const [runs,setRuns]=useState<LabRun[]>([])
  const [allVersions,setAllVersions]=useState(false)
@@ -158,6 +177,29 @@ export function Desk({bars,symbol,tf,theme,candlesError,confirmed,setConfirmed,r
    finally{setLoadingRuns(false)}
  }
  const cash=account.cash
+ function saveProfile(){
+   const name=profileName?.trim()
+   if(!name)return
+   try {
+     save()
+     const layout=localStorage.getItem('artemisview_layout_v1')
+     if(!layout)throw new Error('Profil indisponible')
+     const next={...profiles,[name]:layout}
+     localStorage.setItem('av.profiles',JSON.stringify(next))
+     setProfiles(next)
+     setProfileName(null)
+   } catch {
+     setProfileError('Impossible de sauvegarder le profil.')
+   }
+ }
+ function restoreProfile(layout:string){
+   try {
+     sessionStorage.setItem('av.pendingProfile',layout)
+     location.reload()
+   } catch {
+     setProfileError('Impossible de restaurer le profil.')
+   }
+ }
  function updateInitial(value:string){
    const amount=Number(value)
    if(!quote || !Number.isFinite(amount) || amount<=0 || account.trades.length)return
@@ -192,10 +234,16 @@ export function Desk({bars,symbol,tf,theme,candlesError,confirmed,setConfirmed,r
  'Fermer la comparaison':()=>setCompare(''),
  'Masquer les indicateurs':()=>toggleAll(false),
  'Afficher les indicateurs':()=>toggleAll(true),
- 'Enregistrer le profil':()=>{const name=prompt('Nom du profil');if(name){save();const next={...profiles,[name]:localStorage.getItem('artemisview_layout_v1')||'{}'};localStorage.setItem('av.profiles',JSON.stringify(next));setProfiles(next)}}
+ 'Enregistrer le profil':()=>{setProfileError('');setProfileName('')}
  }).filter(([k])=>k.toLowerCase().includes(query.toLowerCase())).map(([k,f])=><button key={k} onClick={f}>{k}</button>)}
  <h4>Profils et groupes d’indicateurs</h4>
- {Object.entries(profiles).map(([k,v])=><button key={k} onClick={()=>{localStorage.setItem('artemisview_layout_v1',v);location.reload()}}>{k}</button>)}
+ {profileName!==null && <form onSubmit={e=>{e.preventDefault();saveProfile()}}>
+   <label>Nom du profil <input autoFocus value={profileName} onChange={e=>setProfileName(e.target.value)}/></label>
+   <button type="submit" disabled={!profileName.trim()}>Enregistrer</button>
+   <button type="button" onClick={()=>{setProfileName(null);setProfileError('')}}>Annuler</button>
+ </form>}
+ {profileError && <p role="alert">{profileError}</p>}
+ {Object.entries(profiles).map(([k,v])=><button key={k} onClick={()=>restoreProfile(v)}>{k}</button>)}
  <h4>Alerte locale · actif courant</h4>
  Prix ≥ <input type="number" value={level} onChange={e=>setLevel(+e.target.value)}/> Volume ≥ <input type="number" value={volume} onChange={e=>setVolume(+e.target.value)}/>
  <p>{level?'Active jusqu’au déclenchement ou au changement de marché':'Saisir un prix positif pour activer'}</p>

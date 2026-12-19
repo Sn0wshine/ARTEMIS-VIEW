@@ -17,7 +17,16 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(body || `HTTP ${res.status}`);
+    let message = body;
+    if (res.headers.get('Content-Type')?.includes('application/json')) {
+      try {
+        const detail: unknown = JSON.parse(body)?.detail;
+        if (typeof detail === 'string' && detail.trim()) message = detail;
+      } catch {
+        // Keep the response text if the server returned malformed JSON.
+      }
+    }
+    throw new Error(message || `HTTP ${res.status}`);
   }
   return res.json();
 }

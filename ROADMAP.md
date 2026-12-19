@@ -50,12 +50,14 @@ La version 2.0 est **en développement** sur `feature/artemis-v2`. Aucun tag de 
 
 ### 4. Terminer le terminal et la simulation
 
-- [ ] Tester les changements d'actif et de période, la reconnexion, les profils, les indicateurs multiples et le mode clôtures.
-- [ ] Vérifier le replay et la synchronisation des graphiques, notamment au changement de plage et d'actif.
+- [x] Tester les changements d'actif et de période, la reconnexion, les profils, les indicateurs multiples et le mode clôtures. Parcours navigateur sur un flux contrôlé et graphique testé avec 24 courbes.
+- [x] Vérifier le replay et la synchronisation des graphiques, notamment au changement de plage et d'actif. Avance pas à pas, glissement depuis chaque graphique, puis changement de marché et d'unité.
 - [ ] Tester les alertes, le portefeuille fictif, les frais, le suivi prospectif, les redémarrages et les erreurs de données.
 - [ ] Mesurer chargement, réactivité et mémoire avec de longs historiques et de nombreux indicateurs. Définir et corriger les limites observées.
 
-Avancement : clôtures et replay bornés dans le temps, sauvegarde des clôtures Binance, prévention des réponses d'historique tardives, synchronisation des plages dans les deux sens, comptes fictifs par devise et contrôle de la version de référence du suivi prospectif. Des tests automatisés couvrent notamment les limites temporelles, la persistance des clôtures et les frais du portefeuille. Une mesure synthétique de sérialisation avec 20 000 bougies, 12 indicateurs et 24 sorties a produit 480 000 points, environ 18,5 Mo de JSON (4,4 Mo compressés), 157 Mo d'allocations Python au pic et 11 s sur la machine examinée. Ce n'est pas une mesure de chargement ou de rendu complet ; les parcours d'interface et les limites pratiques restent à valider.
+La validation navigateur a utilisé une copie de `d9c4365` avec les correctifs du lot, une base neuve et un flux déterministe. Une alerte a été déclenchée et la reconnexion observée. Un achat puis une vente fictifs de 100 USDT ont ramené le compte de 10 000 à 9 999,80 USDT après frais. Le journal a survécu au rechargement puis au redémarrage du serveur, et le compte BTC est resté distinct. Le replay désactive les transactions et une panne d'historique affiche un message lisible. Le test du suivi prospectif couvre la référence modifiée côté API. Le parcours de suivi complet avec rechargement et un flux fournisseur réel reste à vérifier. Des lectures secondaires hebdomadaires d'un indicateur sur ETH/BTC ont également déclenché des rejets de `startTime` dans les journaux Binance.
+
+Avec 12 indicateurs et 24 courbes dans le navigateur, la médiane de cinq mises à jour d'une courbe est passée de 171 à 21 ms sur 6 000 bougies et de 635 à environ 40–45 ms sur 20 000. Sur 20 000 bougies, l'ajout initial des tracés prenait encore environ 470–490 ms. Les mesures de tas JavaScript variaient avec le ramasse-miettes et ne permettent pas d'attribuer un gain mémoire. Le [protocole de mesure](README.md#contrôles-de-développement) permet de refaire le test. La mesure Python à 20 000 bougies donnait environ 18,5 Mo de JSON, 4,4 Mo compressés et 157 Mo d'allocations Python au pic. La mesure de bout en bout avec fournisseurs réels et plusieurs sous-panneaux reste ouverte.
 
 **Critère de passage** : parcours quotidiens validés avec données disponibles et limites pratiques affichées ou documentées.
 

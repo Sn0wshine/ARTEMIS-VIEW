@@ -48,6 +48,9 @@ Cette version modifie le calcul des performances et le classement des stratégie
 - Exécution des requêtes interactives d’indicateurs et de backtests dans deux processus de calcul. Le chargement des scripts et certaines tâches du laboratoire restent dans le serveur. Cette séparation ne constitue pas un bac à sable de sécurité.
 - Le mode clôtures utilise la dernière bougie réellement terminée ; en replay, les lectures multi-unités sont bornées par la clôture visible. Les historiques reçus en retard ne remplacent plus les dernières mises à jour du flux.
 - Enregistrement local des bougies Binance clôturées, indication de reconnexion et surveillance du flux. Synchronisation de la plage de comparaison dans les deux sens.
+- Enregistrement des profils dans l’Atelier. La restauration s’applique après la sauvegarde automatique de l’ancienne page, ce qui évite que celle-ci rétablisse l’actif et la période précédents.
+- Réutilisation des séries d’indicateurs du graphique quand un résultat change. Les séries inchangées gardent leurs données, et les tracés masqués ou retirés sont supprimés.
+- Messages d’erreur d’historique lisibles et état visible pour le graphique de comparaison. Le graphique principal revient au cours récent quand l’historique initial rejoint les premières bougies du flux.
 
 ## Simulation prospective
 

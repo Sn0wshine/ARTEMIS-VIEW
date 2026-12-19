@@ -23,6 +23,7 @@ import type {
   Drawing,
   DrawingPoint,
   DrawingTool,
+  IndicatorPlot,
 } from '../types';
 
 const FIB_LEVELS = [
@@ -163,7 +164,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const closeLineSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<'Histogram'> | null>(null);
-  const overlaySeriesRef = useRef<ISeriesApi<any>[]>([]);
+  const overlaySeriesRef = useRef(new Map<string, { series: ISeriesApi<'Line'>; plot: IndicatorPlot }>());
   const markersApiRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
 
   // Synced sub-pane charts registry (chart + primary series for crosshair sync)
@@ -805,6 +806,7 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
       window.removeEventListener('artemis-comparison-range', syncComparison);
       window.removeEventListener('artemis-comparison-ready', comparisonReady);
       ro.disconnect();
+      overlaySeriesRef.current.clear();
       chart.remove();
       chartRef.current = null;
       candleSeriesRef.current = null;
@@ -853,6 +855,10 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     const len = candles.length;
     const firstTime = len > 0 ? candles[0].time : 0;
     const prev = prevCandlesMetaRef.current;
+    const timeScale = chartRef.current?.timeScale();
+    const priorRange = timeScale?.getVisibleLogicalRange();
+    const receivedInitialHistory = prev.len > 0 && prev.len <= 4 && len > 4
+      && firstTime < prev.firstTime && (!priorRange || priorRange.to >= prev.len - 2);
     const isLiveTick =
       len > 0 &&
       prev.len > 0 &&
@@ -900,6 +906,9 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
           color: c.close >= c.open ? 'rgba(38, 166, 154, 0.28)' : 'rgba(239, 83, 80, 0.28)',
         }))
       );
+      if (receivedInitialHistory) {
+        timeScale?.scrollToRealTime();
+      }
       requestAnimationFrame(redrawDrawings);
     }
 
@@ -914,26 +923,28 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
     const chart = chartRef.current;
     if (!chart) return;
 
-    for (const s of overlaySeriesRef.current) {
-      try {
-        chart.removeSeries(s);
-      } catch {
-        // ignore
-      }
-    }
-    overlaySeriesRef.current = [];
-
+    const seriesByPlot = overlaySeriesRef.current;
+    const visibleKeys = new Set<string>();
     for (const ind of overlayIndicators) {
       if (!ind.visible || !ind.result) continue;
       const hiddenPlots: string[] = Array.isArray(ind.inputs?.__hiddenPlots) ? ind.inputs.__hiddenPlots : [];
-      for (const plot of ind.result.plots) {
+      for (const [index, plot] of ind.result.plots.entries()) {
         if (hiddenPlots.includes(plot.id) || hiddenPlots.includes(plot.title)) continue;
-        const series = chart.addSeries(LineSeries, {
+        const key = JSON.stringify([ind.instanceId, plot.id, index]);
+        visibleKeys.add(key);
+        const existing = seriesByPlot.get(key);
+        if (existing?.plot === plot) continue;
+
+        const options = {
           color: plot.color,
           lineWidth: Math.max(1, Math.min(4, Math.round(plot.linewidth))) as 1 | 2 | 3 | 4,
           priceLineVisible: false,
           lastValueVisible: false,
-        });
+        };
+        const series = existing?.series ?? chart.addSeries(LineSeries, options);
+        if (existing && (existing.plot.color !== plot.color || existing.plot.linewidth !== plot.linewidth)) {
+          series.applyOptions(options);
+        }
         series.setData(
           plot.data.map((pt) => ({
             time: pt.time as Time,
@@ -941,8 +952,13 @@ export const ChartCanvas: React.FC<ChartCanvasProps> = ({
             ...(pt.color ? { color: pt.color } : {}),
           }))
         );
-        overlaySeriesRef.current.push(series);
+        seriesByPlot.set(key, { series, plot });
       }
+    }
+    for (const [key, { series }] of seriesByPlot) {
+      if (visibleKeys.has(key)) continue;
+      chart.removeSeries(series);
+      seriesByPlot.delete(key);
     }
     requestAnimationFrame(redrawDrawings);
   }, [overlayIndicators, redrawDrawings]);
